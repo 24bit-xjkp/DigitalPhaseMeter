@@ -19,18 +19,24 @@ enum Platform { case FPGA, ASIC }
   * @param asicDspCounterPipeline
   *   ASIC下DSP计数器流水线级数（32 位计数器按此级数拆段，每段 `ceil(32 / 级数)` 位，段间进位寄存；撤销使能后输出要等 级数-1 拍才稳定到最终计数值）
   * @param gateCntWidth
-  *   闸门计数器宽度（`Controller`）
+  *   闸门计数器宽度 (`Controller`)
   * @param edgeCntWidth
-  *   边沿计数器宽度（`PhaseMeter` / `Controller`）
+  *   边沿计数器宽度 (`PhaseMeter` / `Controller`)
   * @param phaseCntWidth
-  *   相位计数器宽度（`PhaseMeter` / `Controller`）
+  *   相位计数器宽度 (`PhaseMeter` / `Controller`)
+  * @param clockFrequency
+  *   主时钟域频率 (Hz)
+  * @param uartOverSample
+  *   UART接收端过采样倍数
   */
 case class Config(
     val platform: Platform = Platform.FPGA,
     val asicDspCounterPipeline: Int = 16,
     val gateCntWidth: Int = 28,
     val edgeCntWidth: Int = 32,
-    val phaseCntWidth: Int = 32
+    val phaseCntWidth: Int = 32,
+    val clockFrequency: Int = 50_000_000,
+    val uartOverSample: Int = 16
 )
 
 object Config:
@@ -63,7 +69,6 @@ trait Main(using val cfg: Config = Config.default):
         val firtoolOpts = Array(
             "-disable-all-randomization",
             "--lowering-options=emittedLineLength=120,disallowPackedArrays",
-            "--preserve-aggregate=1d-vec",
             "--verification-flavor=sva",
             "--warn-on-implicit-truncation",
             "--warn-on-unprocessed-annotations"

@@ -95,8 +95,8 @@ sim/run_handoff_tb.sh      # xsim：真实 MMCM 联调（SystemVerilog 激励，
   见 `script/rule.lua` 的 `mill.verilator.shared`）：改完 RTL 不需要手工先跑 `./mill emit`；为 xsim /
   Vivado 准备产物时仍按各自入口生成（`sim/run_handoff_tb.sh` 自带生成入口，Vivado 流程需要先手工跑
   `./mill emit DigitalPhaseMeterTop MmcmDrpController`）。
-- 当前共 9 个 Verilator 测试目标：`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、
-  `EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`。改了
+- 当前共 12 个 Verilator 测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、
+  `EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartTx`。改了
   `Axi*.scala`、`ControlRegs.scala`、`DigitalPhaseMeterTop.scala`、`Utils.scala`（`Config` /
   `Platform`）或 `ResetSynchronizer.scala` 时，**必须**跑 `xmake test -v`（含 `DigitalPhaseMeterTop`
   顶层用例）：这些通路只有经过 AXI 从口与寄存器堆的顶层用例覆盖得到，并把新寄存器纳入该用例。

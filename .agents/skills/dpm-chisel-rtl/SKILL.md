@@ -29,19 +29,18 @@ object EmitFooA extends Main(using Config.asic):
 ```
 
 - `Main`（定义在 `Utils.scala`）提供显式 `main` 与 `emitSystemVerilog`：Scala 3 的 `App` 已废弃，JVM 入口 `main` 把命令行参数存进 `args` 后调用 `emit`，由 `emit` 调用 `emitSystemVerilog` 创建输出目录、调用 `ChiselStage.emitSystemVerilogFile`；`args` 原样转交给 `ChiselStage`（不再有 `--type` 之类被 `Main` 摘掉的选项，见下文）。
-- **`Config` 是位宽、平台实现与复位风格的唯一来源**：`Utils.scala` 的 `case class Config(platform, asicDspCounterPipeline, gateCntWidth, edgeCntWidth, phaseCntWidth)` 由 `Main` 提供默认 `given`（独立生成时用 `Config.default`/`Config.fpga`），各模块通过 `(using cfg: Config)` 取得，不再把位宽等作为构造参数层层传递。`Config.platform` 选择实现：`Platform.FPGA`（默认）用 DSP48E1 单级累加器计数器、`ResetSynchronizer` 返回同步复位 `Bool`；`Platform.ASIC`（`Config.asic`）用 `asicDspCounterPipeline` 级分段流水线计数器、复位为 `AsyncReset`。平台差异由不同的生成主类（`EmitFoo` / `EmitFooA`）显式选择并落到不同目录；**模块名不带平台后缀**，同一目录里也没有平台分支文件。
+- **`Config` 是位宽、平台实现与复位风格的唯一来源**：`Utils.scala` 的 `case class Config(platform, asicDspCounterPipeline, gateCntWidth, edgeCntWidth, phaseCntWidth, clockFrequency, uartOverSample)` 由 `Main` 提供默认 `given`（独立生成时用 `Config.default`/`Config.fpga`），各模块通过 `(using cfg: Config)` 取得，不再把位宽等作为构造参数层层传递；`clockFrequency`/`uartOverSample` 是分频器与 UART 的时钟/过采样参数。`Config.platform` 选择实现：`Platform.FPGA`（默认）用 DSP48E1 单级累加器计数器、`ResetSynchronizer` 返回同步复位 `Bool`；`Platform.ASIC`（`Config.asic`）用 `asicDspCounterPipeline` 级分段流水线计数器、复位为 `AsyncReset`。平台差异由不同的生成主类（`EmitFoo` / `EmitFooA`）显式选择并落到不同目录；**模块名不带平台后缀**，同一目录里也没有平台分支文件。
 - 输出目录为 `build/chisel/<Name>/`（每个平台的每个模块只有一份产物），`<Name>` 由主类名剥离 `Emit` 前缀得到（`EmitFoo` → `Foo`，`EmitFooA` → `FooA`）。需要与类名不同的目录名时显式传第二个参数。
 - 传给 firtool 的固定选项是 `-disable-all-randomization`、
-  `--lowering-options=emittedLineLength=120,disallowPackedArrays`、`--preserve-aggregate=1d-vec`、
+  `--lowering-options=emittedLineLength=120,disallowPackedArrays`、
   `--verification-flavor=sva`、`--warn-on-implicit-truncation` 与 `--warn-on-unprocessed-annotations`；
   `--split-verilog` 与 `--target-dir` 由 `emitSystemVerilog` 自动追加。**不要**加
   `-default-layer-specialization=enable`：它会把 `AssertProperty` 的断言直接内联到主 SV，丢失
   layer 提取，Vivado 综合会对每条并发断言报 `[Synth 8-2898]`（见下文「硬件断言与形式化」）。
   `emittedLineLength` 只改输出格式（单行代码上限放宽到 120 字符）；`disallowPackedArrays`
   把 `switch(state)` 下降成 `casez`（RTLIL 是 `$mux`/`$pmux`），Yosys 与 Vivado 都能直接提取
-  FSM，但它是全局选项，各平台的生成 SV 都会一起变化，改后要同时验证 FPGA 与 ASIC 两条流程；`--preserve-aggregate=1d-vec`
-  让一维 `Vec`（如 `MmcmDrpController` 的 `daddrTable`/`diTable`）保留为具名 packed array，不改变
-  端口与逻辑（对未改动模块，生成的 SV 除位置注释外与关闭该选项时逐字节相同）。位置注释保持
+  FSM，但它是全局选项，各平台的生成 SV 都会一起变化，改后要同时验证 FPGA 与 ASIC 两条流程。
+  位置注释保持
   firtool 默认的 `// <源文件> <行列>` 形式（没有开 `locationInfoStyle=wrapInAtSquareBracket`），
   路径按编译期系统属性 `chisel.project.root` 相对化。该项由 `build.mill` 设置：工程根同时写进该
   系统属性和编译选项（`-Xmacro-settings:...`），因此工程根变化、或沿用引入该设置之前编译出的旧
@@ -437,14 +436,21 @@ object EmitDspCounterA extends Main(using Config.asic):
 - 只断言测试看不到的性质：跨模块协议/FSM 状态一致性、厂商 DRC、状态与控制标志的一致性（例如
   `PhaseMeter` 的 request 可接收状态、`MmcmDrpController` 的 RST 有效 + 只写、`ControlRegs` 的
   busy/结果一致性）。需要“上一拍”/时序性质时直接用 `chisel3.ltl` 的 `Property`/`Sequence`/`|=>`
-  写 `AssertProperty`：checker 只进仿真，不占综合，也不需要再为断言引入只服务断言的触发器。当前 10 条：
-  6 条组合条件 + 4 条时序（AXI `bvalid`/`rvalid` 保持、`rdata` 稳定、DRP `DEN` 单拍）。需要“上一拍”
-  数据时，把寄存器放进 `block(Verification.Assert)`（如 `Axi4LiteSlave` 的 `rDataLast`），它会随
-  checker 一起被提取，不会进综合。
+  写 `AssertProperty`：checker 只进仿真，不占综合，也不需要再为断言引入只服务断言的触发器。当前 22 条：
+  6 条组合条件 + 16 条时序（AXI `bvalid`/`rvalid` 保持、`rdata` 稳定、DRP `DEN` 单拍、`ClockDivider`
+  的重载值与脉冲形状、`UartTx` 的起始位/ready/trigger 时序、`UartRx` 的起始/毛刺/采样/valid 保持）。
+  需要“上一拍”数据时，把寄存器放进 `block(Verification.Assert)`（如 `Axi4LiteSlave` 的 `rDataLast`），
+  它会随 checker 一起被提取，不会进综合。
 - 断言里不要引用无复位值的寄存器（`Reg(Bool())` 在 xsim 复位后可能是 X）；用 `RegInit` 的寄存器。
 - `AssertProperty` 会自动生成 `hasBeenResetReg` + `disable iff`：复位同步完成前不检查断言，因此**不需要**
   额外的原始复位端口。在 `+verilator+rand+reset+2` 下验证过：复位前不误报；复位撤销后断言生效
   （临时去掉 `phaseCntEnable` 的清零项会被 checker 抓住）。
+- **无复位模块的默认 disable 会退化**：默认 `disable` 来自 `hasBeenReset`，模块没有复位时 firtool 会把
+  断言提取成**空 checker**（UartRx 里 `ClockDivider(..., true.B)` 的过采样分频器就是这种情况，主 SV 里仍
+  有 `verification/` 文件但 checker 没有断言）。这类模块要显式传 `disable = Some(reset.asBool.asDisable)`
+  （无复位实例的 `reset` 是常量 `false`，即始终检查），并且只写对任意计数初值都成立的时序性质
+  （如 `cntOverflow |=> ...`）；不要直接断言依赖仿真 0 时刻初值的“输出脉冲宽度”，单周期形状可由
+  “溢出 → 下一拍输出”与“溢出不连续”两条推出。
 - `chisel3.ltl` 的 `eventually/always` 需要 formal/BMC 流程（本仓库没有）；`|->`/`|=>` 在 Verilator
   与 xsim 都可用。需要完整形式化时用独立的 formal harness。
 

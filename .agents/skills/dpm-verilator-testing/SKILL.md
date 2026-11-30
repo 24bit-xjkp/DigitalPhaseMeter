@@ -26,7 +26,7 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
 要点：
 
 - **新增测试通常只需新增 `test/<Name>.cpp`**，不要为每个测试手工加目标；`<Name>` 必须与 `build/chisel/<Name>/` 的目录名一致（即 Chisel 模块名或 `Emit<Name>A` 对应的目录名，如 `DspCounterA`）。
-- 当前共 9 个测试目标：`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`。其中 `DspCounterA` / `PhaseMeterA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`。
+- 当前共 12 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` 用 20ns 时钟验证 115200 8N1 收发。
 - 测试用例通过 `add_tests("rtl", { runargs = { "+verilator+rand+reset+2", "-fc" } })` 声明；`-fc` 让 doctest 强制彩色输出。
 - **SV 编译选项**是 `--trace-fst --x-assign unique --x-initial unique -Wno-SYMRSVDWORD
   -DENABLE_INITIAL_REG_`，另外按目标追加
@@ -104,7 +104,8 @@ dut_context_t ctx{ctx_opt};
 
 - 传给 `generate_clock` / `wait_time` / `generate_async_reset` / `loop_until_finish` 的时间都必须是**整数纳秒**；
 - 生成 50% 占空比时钟时，`generate_clock` 内部等待的是**半个周期**，所以周期必须取整数纳秒的**偶数**：`5_ns` 的半周期 2.5ns 会被截成 2ns（实际时钟变成 4ns/250MHz），`1_ns` 的半周期会被截成 **0**（时钟根本不翻转）；
-- 在 `period/4` 等分点翻转的激励，周期还要能被 4 整除（`EdgeDetector` 与 `ResetSynchronizer` 都取 20ns）。
+- 在 `period/4` 等分点翻转的激励，周期还要能被 4 整除（`EdgeDetector` 与 `ResetSynchronizer` 都取 20ns）；
+- `wait_verify` / `wait_stimulate` / `wait_posedge` 的 `edge_to_wait` 不能为 0（框架会抛异常）；用 `GENERATE` 扫描空闲周期等参数时若包含 0，要在调用前判断跳过。
 
 危险之处在于它不报错，只会让所有"理论值 vs 实测值"的对比悄悄偏掉。新增测试时先按"精度能整除所有等待时长"选值：本项目固定用 `ns`，并只用整数纳秒的时间常数（`Controller` / `DigitalPhaseMeterTop` 的 DSP 测试时钟取 4ns/250MHz，低速时钟取 20ns/50MHz，被测信号周期与相位差也都取整数纳秒）。
 
