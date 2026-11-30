@@ -1,8 +1,3 @@
-#include <array>
-#include <cmath>
-#include <optional>
-#include <span>
-
 #include <verilator_fwd.hpp>
 #include "doctest_macros.hpp"
 import verilator_utils.full;

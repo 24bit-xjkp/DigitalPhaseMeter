@@ -13,12 +13,6 @@
 //   5. 未写 LOAD 时 DRP 上没有任何写；
 //   6. STATUS 的 busy 位在重配置期间为 1、结束后回到 0；
 //   7. locked 异步电平同步后出现在 STATUS.b0。
-
-#include <array>
-#include <cstdint>
-#include <optional>
-#include <vector>
-
 #include <verilator_fwd.hpp>
 #include "doctest_macros.hpp"
 import verilator_utils.full;
