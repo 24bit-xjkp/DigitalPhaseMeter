@@ -1,0 +1,39 @@
+# PhaseMeter 的 sky130 HS 硬宏（hard macro）综合脚本
+#
+# 入口：由 `dpm-asic-flow synth --phasedet-macro` 在仓库根目录调用
+#     yosys -l build/asic/macro/yosys_macro.log -s asic/synth/synth_macro.ys
+#
+# 与整片综合（synth.ys）的区别：
+#   * 顶层是 PhaseMeter 本身（`./mill emit PhaseMeterA` 的产物），不经过
+#     DigitalPhaseMeterTop，因此没有 AXI/控制寄存器等 HD 逻辑；
+#   * 只用 sky130 HS 库：clockgate / dfflibmap / ABC / hilomap 全部映射到
+#     sky130_fd_sc_hs__*，输出网表直接作为宏的物理实现输入；
+#   * 频点 dspClock 与整片流程共用 DPM_DSP_FREQ_MHZ，ABC 目标由
+#     asic/synth/macro_map.tcl 换算成整数 ps；
+#   * 宏的时序约束、规模与端口约定见 asic/synth/phase_meter_macro.sdc 与
+#     asic/README.md 的“PhaseMeter HS 硬宏”一节。
+
+# 文件表由 `dpm-asic-flow synth --phasedet-macro` 从
+# build/chisel/PhaseMeterA/filelist.f 过滤得到（去掉 verification/ 断言）。
+read_slang --std 1800-2023 --single-unit -F build/asic/synth/filelist_macro.f
+
+# 通用综合：组合逻辑留给 ABC 按 liberty 映射；FSM 在 synth 的 coarse 阶段重编码。
+synth -top PhaseMeter -noabc
+select -clear
+opt_dff
+
+# HS 库映射（clockgate / dfflibmap / ABC / hilomap），环境变量在 Tcl 里读取。
+tcl asic/synth/macro_map.tcl
+
+select -clear
+opt -fast
+setundef -zero
+opt_clean
+
+# 与整片网表相同的可读性处理：驱动公共信号的单元按信号命名，去掉转义字符。
+rename -wire
+rename -unescape
+
+write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/macro/phase_meter_synth.v
+
+stat

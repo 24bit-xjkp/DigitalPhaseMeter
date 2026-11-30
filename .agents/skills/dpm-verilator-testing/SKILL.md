@@ -73,11 +73,11 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
   （如 ASIC 的输出延迟 `asicDspCounterPipeline - 1`）。
 - ASIC 与 FPGA 的行为差异（例如流水线计数器输出晚 `asicDspCounterPipeline - 1` 拍、响应相应延后）
   通过 `run_<用例>` 的参数或 `.cpp` 里的独立常量表达；不要为迁就实现差异放宽断言或改 RTL 掩盖。
-- ASIC 分段计数器的输出对齐链不随 `clear` 复位，`clear` 在输出上要等
-  `asicDspCounterPipeline - 1` 拍才完全排空；测试不能在 clear 当拍/次拍断言输出为 0，
-  应让 clear 保持（或随后等待）足够的 `clear_latency` 拍，再检查归零。`DspCounterA` 的公共
-  用例把 `clear_latency` 作为参数传入，FPGA 传 0；`PhaseMeterA` 的 forceStop 用例同样要
-  延长清零观测窗口。
+- ASIC 分段计数器的 clear **按段错开**（block0 当拍、block i 延迟 i 拍），不是输出对齐链：
+  完整 32 位输出要等 `asicDspCounterPipeline - 1` 拍才全部归零。测试不能在 clear 当拍/次拍断言
+  输出为 0，应让 clear 保持（或随后等待）足够的 `clear_edges` 拍，再检查归零。`DspCounterA` 的
+  公共用例把这个拍数作为参数传入（当前 15），FPGA 传 1；`PhaseMeterA` 的 forceStop 用例同样要
+  把 `clear_latency` 设成 `asicDspCounterPipeline - 1`（当前 15）来延长清零观测窗口。
 
 ## 运行入口
 
@@ -173,9 +173,11 @@ ctx.add_task(generate_reset(port.dst_reset, port.dst_clock));   // 目的域自�
 
 手写复位序列的用例（直接 `port.reset = 1/0`）要同样成对设置目的域复位。
 
-**域内同步产生的复位不要额外驱动**：`Controller` 的 DSP 域复位由模块内部的 `ResetSynchronizer` 从主复位
-同步得到，`port_t` 里只有 `reset`（主复位），测试不必（也无法）单独驱动它——但**主复位撤销后 DSP 域还要
-等 `resetDepth`（默认 4）拍 `dspClock` 才退出复位**，测试的等待时间要覆盖这段延迟。
+**域内同步产生的复位不要额外驱动**：dsp 域复位由 `PhaseMeter` 模块内部的 `ResetSynchronizer` 从父域
+高有效复位同步得到（`Controller` 不再自己生成），`port_t` 里只有 `reset`（主复位），测试不必（也无法）
+单独驱动它——但**主复位撤销后 dsp 域还要等 `resetDepth`（默认 4）拍 `dspClock` 才退出复位**，测试的
+等待时间要覆盖这段延迟。注意 `PhaseMeter` 内部同步器的输入是**高有效** `reset`，模块名
+`ResetSynchronizerP`；顶层是低有效 `resetn` 驱动的 `ResetSynchronizerN`，两者不要混淆。
 这类"模块自己产生复位"的结构一旦极性接反（见 `dpm-chisel-rtl` 的极性陷阱），表现是所有用例超时；
 反过来，只要测试全绿就说明该域的复位确实被撤销了——这是行为测试相对静态检查的价值所在。
 

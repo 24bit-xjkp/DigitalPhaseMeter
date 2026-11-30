@@ -149,9 +149,9 @@ export namespace phase_meter_test
 
     /// forceStop 中止测量：计数器被清零、不产生停止应答，并且可以从 idle 重新发起测量。
     ///
-    /// @param clear_latency clear 在计数器输出上完全排空所需的延迟拍数：计数器没有输出对齐
-    ///                      延迟链，ASIC 又是异步清零，因此两个实现都传 0；参数保留是为了
-    ///                      给这类平台差异留出可调余量。
+    /// @param clear_latency clear 让**完整**计数器输出归零所需的延迟拍数：FPGA 的同步清零为 1
+    ///                      （这里传 0 由后面的固定 8 拍余量覆盖），ASIC 的分段异步清零为
+    ///                      `asicDspCounterPipeline - 1`（各段错开复位，当前 15 拍）。
     [[nodiscard]] task<void> force_stop(port_t& port, std::uint64_t clear_latency)
     {
         port.io_request = 0;
@@ -174,8 +174,9 @@ export namespace phase_meter_test
 
         // 强制停止：接收端看到 forceStop 电平翻转后回到 idle，计数器被清零。
         // 与停止请求不同，这里不依赖被测信号的上升沿，也不产生停止应答。
-        // 清零经 1 拍 clearCnt（ASIC 是异步复位，清零同拍生效）；再留出 forceStop 跨域
-        // 同步与 clear_latency 排空时间，避免把仍显示旧值的输出误判为清零失败。
+        // 清零经 1 拍 clearCnt 生效；ASIC 的分段 clear 还要再等 depth - 1 拍才能让
+        // 完整输出归零。clear_latency 覆盖这段错开延迟，固定 8 拍覆盖 forceStop 跨域
+        // 同步与 clearCnt 本身，避免把仍显示旧值的输出误判为清零失败。
         port.io_force_stop = 1;
         co_await wait_cycles(port, clear_latency + 8zu);
         CHECK_EQ(static_cast<std::uint64_t>(port.io_response_bits_edge_cnt), 0zu);
@@ -238,7 +239,8 @@ export namespace phase_meter_test
 
     /// 用例入口：forceStop 中止测量、清计数器并允许重新测量。
     ///
-    /// `clear_latency` 是 clear 在计数器输出上完全排空所需的延迟拍数（FPGA 0，ASIC 7）。
+    /// `clear_latency` 是 clear 让完整计数器输出归零所需的延迟拍数（FPGA 传 0，由固定 8 拍
+    /// 余量覆盖同步清零；ASIC 传 `asicDspCounterPipeline - 1`，当前 15，覆盖分段异步清零）。
     template <typename dut_t>
     void run_force_stop(std::uint64_t clear_latency)
     {

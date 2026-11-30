@@ -1,9 +1,10 @@
 package DigitalPhaseMeter
 
+import scala.math.max
+
 import chisel3.*
 import chisel3.ltl.AssertProperty
 import chisel3.util.*
-import scala.math.max
 
 /** 相位计输入信号，sig1为参考信号，sig2为被测信号
   */
@@ -42,6 +43,12 @@ class PhaseMeter(using val cfg: Config) extends Module:
         val response = EnqIO(PhaseMeterResponsePayload())
         // 强制结束测量
         val forceStop = Input(Bool()))
+    // 复位同步器放在 PhaseMeter 内部：reset 是来自低速域的高有效复位，
+    // 这里按 clock（dspClock）异步置位、同步释放，保证宏内所有高速寄存器
+    // 的复位释放与它们的时钟同域。做硬宏时同步链也因此在宏内部，顶层只
+    // 需要把 reset 当普通异步输入送进来。
+    private val syncReset = ResetSynchronizer(clock, reset, true)
+    protected override def implicitReset = syncReset
 
     // 四个跨域/异步输入都先经检测器的组合输出，再统一打一拍送进 FSM 与计数器控制逻辑。
     // 这一拍是 450MHz 时序的一部分：不寄存时「检测器最后一级 → 组合脉冲 → FSM/使能译码」

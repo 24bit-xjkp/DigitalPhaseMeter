@@ -16,10 +16,10 @@ namespace
     struct port_t
     {
         bit_slice<CData> clock;
-        bit_slice<CData> resetn;
+        bit_slice<CData> asyncReset;
         bit_slice<CData> reset;
 
-        explicit port_t(dut_t& dut) : clock{dut.clock}, resetn{dut.resetn}, reset{dut.reset} {}
+        explicit port_t(dut_t& dut) : clock{dut.clock}, asyncReset{dut.asyncReset}, reset{dut.reset} {}
     };
 }  // namespace
 
@@ -34,7 +34,7 @@ TEST_SUITE("ResetSynchronizer")
         constexpr static auto period{20_ns};
         ctx.add_task(generate_clock(port.clock, period));
 
-        /// 释放复位：resetn 抬高后输出再保持 reset_depth 个上升沿，第 reset_depth 个上升沿之后失效
+        /// 释放复位：asyncReset 抬高后输出再保持 reset_depth 个上升沿，第 reset_depth 个上升沿之后失效
         const auto verify_release{[&] -> task<void> {
             for(auto cycle{0zu}; cycle != reset_depth - 1zu; ++cycle)
             {
@@ -46,8 +46,8 @@ TEST_SUITE("ResetSynchronizer")
         }};
 
         const auto stimulate{[&] -> task<void> {
-            // 异步置位：resetn 拉低后，输出不等任何时钟沿立刻有效
-            port.resetn = 0;
+            // 异步置位：asyncReset 拉低后，输出不等任何时钟沿立刻有效
+            port.asyncReset = 0;
             co_await wait_time(period / 4zu);
             CHECK_EQ(port.reset, 1u);
 
@@ -58,20 +58,20 @@ TEST_SUITE("ResetSynchronizer")
                 CHECK_EQ(port.reset, 1u);
             }
 
-            // 同步释放：resetn 抬高后，输出正好再保持 reset_depth 个上升沿才失效
+            // 同步释放：asyncReset 抬高后，输出正好再保持 reset_depth 个上升沿才失效
             co_await wait_stimulate(port.clock);
-            port.resetn = 1;
+            port.asyncReset = 1;
             co_await verify_release();
 
             // 运行中再次异步置位：同样不等时钟沿立刻有效（此时距上一个上升沿不足一个周期）
             co_await wait_stimulate(port.clock, 2zu);
-            port.resetn = 0;
+            port.asyncReset = 0;
             co_await wait_time(period / 4zu);
             CHECK_EQ(port.reset, 1u);
 
             // 第二次释放同样经过 reset_depth 个上升沿
             co_await wait_stimulate(port.clock);
-            port.resetn = 1;
+            port.asyncReset = 1;
             co_await verify_release();
 
             // 避免波形被截断

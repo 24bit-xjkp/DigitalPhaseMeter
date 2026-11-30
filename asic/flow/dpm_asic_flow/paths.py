@@ -78,6 +78,11 @@ class RepoPaths:
         return self.build_dir / "openroad"
 
     @property
+    def macro_dir(self) -> Path:
+        """PhaseMeter 硬宏的构建产物目录（网表、DEF、LEF、Liberty、GDS）。"""
+        return self.build_dir / "macro"
+
+    @property
     def final_netlist(self) -> Path:
         """布线后写出的门级网表（已去掉 filler/tapcell）。"""
         return self.openroad_dir / "final.v"
@@ -85,3 +90,8 @@ class RepoPaths:
     @property
     def rtl_dir(self) -> Path:
         return self.root / "build" / "chisel" / "DigitalPhaseMeterTopA"
+
+    @property
+    def phase_meter_rtl_dir(self) -> Path:
+        """PhaseMeter 硬宏的 Chisel 产物（`./mill emit PhaseMeterA`）。"""
+        return self.root / "build" / "chisel" / "PhaseMeterA"

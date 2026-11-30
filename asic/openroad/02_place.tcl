@@ -4,9 +4,12 @@
 
 source [file join [file dirname [info script]] config.tcl]
 
+# 必须先把 HD liberty 读进 STA，再 read_db：read_db 之后再 read_liberty
+# 在 OpenROAD 26Q4 上会 SIGSEGV（见 config.tcl 的说明）。
 log_stage "读入 floorplan 数据库"
+read_mcmm_liberty
 read_db $FLOORPLAN_DB
-reload_timing
+define_mcmm_scenes
 set_sky130_wire_rc
 set_sky130_routing_layers
 
@@ -31,6 +34,7 @@ repair_tie_fanout -separation $TIE_SEPARATION $TIE_HI
 
 set_placement_padding -global -left $DETAIL_PAD -right $DETAIL_PAD
 detailed_placement
+check_placement -placeable
 
 # 布局阶段迭代重综合：resynth 会替换关键路径上的逻辑 cloud 并插入新单元，
 # 新单元没有位置；随后用 -incremental 的 global_placement 只摆放这些新单元，

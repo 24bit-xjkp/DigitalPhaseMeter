@@ -193,8 +193,9 @@ object EmitDspCounterA extends Main(using Config.asic):
   `impl_` 前缀（如 `state`、`clkFbOut`、`loadPending`；子模块连线 `_axiLiteSlave_io_*`，复位同步器
   实例 `reset_synchronizer`）。`DigitalPhaseMeterTop` 同样直接 `extends TopModule`，没有包装层：
   生成 SV 的模块名就是 `DigitalPhaseMeterTop`，内部主复位实例
-  `reset_synchronizer`，子模块实例 `controller`/`controlRegs`/`axiLiteSlave`，`Controller` 内部的
-  DSP 域复位实例是 `dspReset_synchronizer`。写断言或看波形时按这些名字找。Chisel 快照的 `Counter`
+  `reset_synchronizer`，子模块实例 `controller`/`controlRegs`/`axiLiteSlave`。`PhaseMeter` 内部的
+  dspClock 域复位实例是 `syncReset_synchronizer`（子模块名 `ResetSynchronizerP`）；`Controller`
+  不再自己生成 dsp 域复位。写断言或看波形时按这些名字找。Chisel 快照的 `Counter`
   内部寄存器在生成 SV 里叫 `c_value` / `c_value_1`（Scala 2.13 版按 `val` 名生成 `gateCnt` / `idx` /
   `holdCntTrigger_c_value`）；端口与逻辑不变，看波形时按 `c_value` 找。
 - 目录里可能残留上一次生成、这次已被删除（或改名）的模块 `.sv`：消费方都按 `filelist.f` 取文件，
@@ -255,12 +256,15 @@ object EmitDspCounterA extends Main(using Config.asic):
   例如 `RawModule` 里显式写的 `resetn`）会生成同名端口。Verilator 里未驱动的输入保持 0，于是该时钟域的
   寄存器**永远不进入复位**、只拿到 `--x-assign unique` 的随机初值——测试可能时好时坏。给模块加复位
   端口时，`test/<Name>.cpp` 的 `port_t` 与每个用例的复位序列都要同步补上（见 `dpm-verilator-testing`）。
-- **`ResetSynchronizer` 的输入是低有效复位**（顶层直接接 PS 的 `resetn`）。在模块内部用它从**高有效**的
-  隐式 `reset` 生成本域复位时必须取反：`ResetSynchronizer(dspClock, !reset.asBool)`。写成
-  `reset.asBool` 极性正好反了——RTL 能生成、能综合、时序也正常，但该域的寄存器会在**系统复位撤销后**
-  被永久按在复位里。实测表现：Verilator 的 `Controller` 用例全部超时（测量永远不返回），波形里
-  `dspReset` 在主复位拉低的那一刻被异步置位后一直为 1。这类错误只能靠行为测试抓到。`cfg.platform`
-  只决定 `ResetSynchronizer` 返回 `Bool`（FPGA）还是 `AsyncReset`（ASIC），极性规则不变。
+- **`ResetSynchronizer` 的极性由 `activeHigh` 参数显式给出**（不再只有低有效一种）：顶层
+  `TopModule` 接 PS 的低有效 `resetn`，用 `ResetSynchronizer(clock, resetn, false)`；`PhaseMeter`
+  内部把父域送来的**高有效**隐式 `reset` 再同步到 `clock`（dspClock），用
+  `ResetSynchronizer(clock, reset, true)`，不能写成 `false`。极性接反时 RTL 能生成、能综合、时序也
+  正常，但该域的寄存器会在**系统复位撤销后**被永久按在复位里。实测表现：Verilator 的
+  `Controller` / `PhaseMeter` 用例超时（测量永远不返回），波形里内部同步器输出在主复位拉低后一直为 1。
+  这类错误只能靠行为测试抓到。`cfg.platform` 只决定 `ResetSynchronizer` 返回 `Bool`（FPGA）还是
+  `AsyncReset`（ASIC），极性规则不变；模块名由 `desiredName` 生成为
+  `ResetSynchronizerP`（高有效）/ `ResetSynchronizerN`（低有效），同一份仿真库可以同时容纳两者。
 - **`ExtModule` 的端口不走 `io`**（本仓库暂无厂商 `ExtModule` 实例，将来引入原语时会用到）：
   把端口直接声明成类的成员，例化后写 `ram.douta` 而不是 `ram.io.douta`。
   未连接的厂商原语输入端口没有 Verilog 默认值，必须显式驱动。
@@ -309,24 +313,28 @@ object EmitDspCounterA extends Main(using Config.asic):
   `when(io.clear) { cnt := 0.U }.elsewhen(io.enable) { cnt := cnt + 1.U }` 才会映射成 DSP 的
   RSTP（同步复位）+ CEP（时钟使能），使能/清零由**寄存器直接**驱动控制脚。用
   `addAttribute(cnt, """use_dsp = "yes"""")` 显式要求 DSP，避免综合器换成 fabric 实现。
-- **ASIC 分段计数器的 clear 走寄存器异步复位端，不要用同步清零 mux**：`DspCounter` 在
-  `Platform.ASIC` 下把 `implicitReset` 设为 `io.clear.asAsyncReset`（FPGA 仍用 `io.clear`
-  的同步复位，DSP48E1 只有 RSTP）。sky130 HD 没有同步复位触发器，同步清零会被
-  `DFFLEGALIZE` 拆成「D 端清零 mux + `dfxtp`」，把 `clear` 的扇出压进每条计数器 D 路径
+- **ASIC 分段计数器的 clear 走每段寄存器的异步复位端，并按段错开**：`DspCounter` 在
+  `Platform.ASIC` 下给每个 block 的 `RegInit` 用 `withReset(io.clear.asAsyncReset)` 包一层
+  （FPGA 仍用 `io.clear` 的同步复位，DSP48E1 只有 RSTP）。sky130 HD 没有同步复位触发器，同步
+  清零会被 `DFFLEGALIZE` 拆成「D 端清零 mux + `dfxtp`」，把 `clear` 的扇出压进每条计数器 D 路径
   （450MHz、0.3ns uncertainty 下实测最差路径就是 `clearCnt → edgeCnt[18]`）；改成异步复位后
   计数寄存器直接映射成 `dfrtp` 的复位端，D 路径只剩段内加法器，`clear` 变成复位脚上的
-  recovery/removal 检查。`clearCnt` 是同一 dspClock 域的寄存器，置位与撤销都同步，不需要
-  额外复位同步器。注意 `implicitReset` 作用于模块内所有 `RegInit`，只应覆盖计数寄存器：
-  进位寄存器用无复位的 `RegNext`，不清零；clear 在 idle 保持期间它们随段寄存器归零自然清零。
+  recovery/removal 检查。675MHz 硬宏里如果同一个 `clear` 同时驱动全部 16 段的 RESET_B，
+  recovery 仍会与 FSM 路径并列成为最差（`clearCnt → cnt_23/RESET_B`，+0.068ns），所以 RTL 再
+  把 clear 按段错开：block i 的复位端接 `clear` 延迟 i 拍的版本（`ShiftRegisters`，depth-1 级）。
+  **代价**：完整 32 位输出要等 `depth - 1` 拍才全部归零，测试/调用方不能按「clear 当拍归零」
+  断言。进位寄存器用无复位的 `RegNext`，不清零；clear 在 idle 保持期间它们随段寄存器归零自然清零。
 - **ASIC 分段计数器的 `io.value` 直接取段寄存器，没有输出对齐延迟链**：段间进位是寄存的，
   计数刚跨过段边界（每段 `ceil(cntWidth / depth)` 位）时高段晚一拍才收到进位，所以输出最多要
   `depth - 1` 拍才稳定到最终计数值。调用方必须在撤销使能后等 `depth - 1` 拍再读；连续计数、
   没有跨段进位时输出逐拍就是当前计数值。`PhaseMeter` 的停止响应延后 `depth - 1` 拍，且实际
   读数发生在慢时钟域的响应握手里（比进位传播晚得多），因此不需要延迟链。不要在 `io.value` 上
   再挂对齐用 `ShiftRegister`（旧实现），也不要在计数过程中直接断言完整输出等于已计拍数——
-  跨段进位拍附近它会短暂偏低（只有最低段逐拍准确）。段宽决定段内加法器深度：级数 8（4 位段）
-  时 450MHz 还差 0.04~0.10ns，16（2 位段）时 0.3ns uncertainty 下已收敛（+0.06ns 量级）；
-  再加级数会让进位寄存器（FF）变多，收益递减，且 `bitsPerBlock` 至少 2 位是 RTL 里的约束。
+  跨段进位拍附近它会短暂偏低（只有最低段逐拍准确）。另外，分段 clear 让完整输出在 clear
+  置起后也要 `depth - 1` 拍才归零，测试必须等满这段再断言 0（见 `dpm-verilator-testing`）。
+  段宽决定段内加法器深度：级数 8（4 位段）时 450MHz 还差 0.04~0.10ns，16（2 位段）时
+  0.3ns uncertainty 下已收敛（+0.06ns 量级）；再加级数会让进位寄存器（FF）变多，收益递减，
+  且 `bitsPerBlock` 至少 2 位是 RTL 里的约束。
 - **边沿检测器的组合触发要打一拍再进 FSM/使能译码**：3 级同步链最后一级 → 组合触发脉冲 → FSM 两级
   LUT 是一条 0.188~0.212ns 余量的路径。给**五条**边沿检测输出（sig1 / sig2 / request / responseReady /
   forceStop）统一加一级 `RegNext` 后：检测器输出只驱动本地触发器，FSM 输入来自寄存器。`forceStop`
@@ -362,22 +370,33 @@ object EmitDspCounterA extends Main(using Config.asic):
 
 `Controller` 同时使用两个时钟：低速 `clock` 域（FSM、闸门计数）与高速 `dspClock` 域（测量核心）。新增逻辑时先确定它属于哪个域：
 
-- 高速域模块用 `withClockAndReset(dspClock, dspReset) { ... }` 例化；`dspReset` 由 `Controller` 内部的 `ResetSynchronizer` 从主复位同步得到，不要在高速域直接使用低速域的 `reset`。
-- **每个时钟域一个复位同步器，复位释放必须与消费它的时钟同域**：`DigitalPhaseMeterTop` 例化主时钟域那个（`ResetSynchronizer(clock, resetn)`，与 `clock` 同步，接 PS 的低有效 `resetn`，并作为本模块的 `ImplicitReset` 交给主时钟域子模块）；`MmcmDrpController` 里对应的是 `TopModule.reset`。**DSP 域那个在 `Controller` 内部**（与 `dspClock` 同步，从高有效主复位取反接入，见上面的极性陷阱），其输出给 `PhaseMeter`。原因是两个时钟都源自 MMCM、相位关系不固定，而
+- `Controller` 同时使用两个时钟：低速 `clock` 域（FSM、闸门计数）与高速 `dspClock` 域（测量核心）。
+  新增逻辑时先确定它属于哪个域。`PhaseMeter` 用 `withClock(dspClock)` 例化：它继承父域的
+  **高有效**隐式 `reset`（低速域复位，跨到 dsp 域时不能直接消费），并在模块内部用自己的
+  `ResetSynchronizer` 按 `dspClock` 重新同步（异步置位、同步释放）后作为 `implicitReset`。
+  这样 dsp 域的复位释放与消费它的时钟同域，而且把 `PhaseMeter` 做成硬宏时同步链也落在宏内部。
+  不要在高速域直接使用低速域的 `reset`。
+- **每个时钟域一个复位同步器，复位释放必须与消费它的时钟同域**：`DigitalPhaseMeterTop` 例化主
+  时钟域那个（`ResetSynchronizer(clock, resetn, false)`，与 `clock` 同步，接 PS 的低有效
+  `resetn`，并作为本模块的 `ImplicitReset` 交给主时钟域子模块）；`MmcmDrpController` 里对应的是
+  `TopModule.reset`。**dsp 域那个在 `PhaseMeter` 内部**（`ResetSynchronizer(clock, reset, true)`，
+  与 `dspClock` 同步，输入是父域的高有效复位），其输出是 `PhaseMeter` 及其子模块的 `ImplicitReset`。
+  原因是两个时钟都源自 MMCM、相位关系不固定，而
   `withClockAndReset(clk, reset)` 生成的复位在消费端与传入的复位类型一致（`Bool` 是同步复位，
   `AsyncReset` 是异步复位）：拿主时钟域的复位去释放高速域寄存器，会让释放沿落在 `dspClock` 的
-  建立/保持窗口里。**曾经踩过**——把 `dspReset` 也接到 `clock` 域的同步器上（照抄上一行），生成
-  RTL 表面完全正常，实际是跨域释放。DSP 域复位**由谁产生**还会影响 `dspClock` 域复位分配网络的
-  布局与余量；当前 450MHz 设计把链的异步端接在主复位上。2026-11-23 当前 RTL 实测测量域最差 setup
+  建立/保持窗口里。**曾经踩过**——把 `dspReset` 接到 `clock` 域的同步器上（照抄上一行），生成
+  RTL 表面完全正常，实际是跨域释放。2026-11-23 当前 RTL 实测测量域最差 setup
   路径是 `forceStop` 边沿检测链 → PhaseMeter FSM 状态寄存器 D（+0.341ns；同类路径随布局布线浮动），
   整体 WNS 由 clk_wiz Safe Clock Startup 内部路径决定（+0.271ns）。
-- `ResetSynchronizer` 是 `RawModule`，自己显式声明 `clock` / `resetn` / `reset`；复位链直接复用
+- `ResetSynchronizer` 是 `RawModule`，自己显式声明 `clock` / `asyncReset` / `reset`；`activeHigh`
+  选择输入极性（`false` 表示低有效 `resetn`，`true` 表示高有效 `reset`），`desiredName` 生成为
+  `ResetSynchronizerP` / `ResetSynchronizerN`，同一份仿真库可同时容纳两者。复位链直接复用
   `MyShiftRegister(false.B, n, true.B)`（`ShiftRegister.scala`），并且例化在
-  `withClockAndReset(clock, (!resetn).asAsyncReset)` 里，因此链上寄存器是**异步复位**的：置位立即生效，
-  释放与传入的时钟对齐（n 级）。类本身的 `reset` 输出始终是高有效 `Bool`；`ResetSynchronizer.apply`
-  再按 `cfg.platform` 决定返回类型：`Platform.FPGA` 时就是同步复位 `Bool`，`Platform.ASIC` 时转成
-  `AsyncReset`。消费端按 `cfg` 统一即可，不要在模块里自行把 `Bool` 强转成 `AsyncReset`
-  或反过来。
+  `withClockAndReset(clock, (if activeHigh then asyncReset else !asyncReset.asBool).asAsyncReset)` 里，
+  因此链上寄存器是**异步复位**的：置位立即生效，释放与传入的时钟对齐（n 级）。类本身的 `reset`
+  输出始终是高有效 `Bool`；`ResetSynchronizer.apply` 再按 `cfg.platform` 决定返回类型：
+  `Platform.FPGA` 时就是同步复位 `Bool`，`Platform.ASIC` 时转成 `AsyncReset`。消费端按 `cfg`
+  统一即可，不要在模块里自行把 `Bool` 强转成 `AsyncReset` 或反过来。
 - **同步链的寄存器要带 `ASYNC_REG`**：`MyShiftRegisters`/`MyShiftRegister`（`ShiftRegister.scala`）
   现在**不生成子模块**：它返回一个打包的 `UInt` 寄存器（`RegInit(Fill(n, init))`），按
   `pipeline := Cat(pipeline.take(n - 1), in)` 移位，`addAttribute` 加在这一个向量寄存器上——生成 SV

@@ -27,9 +27,9 @@ DigitalPhaseMeterTop（顶层 TopModule：显式主时钟 / 低有效异步复�
     ├── ControlRegs          控制/状态寄存器堆（含片内源使能与输入选择）+ 结果锁存 + 中断
     ├── SignalInputMux       主时钟域输入选择：片内源使能门控 + 外部输入二选一（纯组合）
     └── Controller           低速域 FSM：闸门计数、与 PhaseMeter 握手、锁存结果
-        ├── ResetSynchronizer  DSP 域复位：从主复位同步得到（异步置位、与 dspClock 同步释放）
         ├── EdgeDetector ×2    请求 / 停止应答的边沿检测（Both）
-        └── PhaseMeter         高速域测量核心
+        └── PhaseMeter         高速域测量核心（内部含 DSP 域 ResetSynchronizer）
+            ├── ResetSynchronizer  DSP 域复位：从 Controller 的 reset 同步得到（异步置位、与 dspClock 同步释放）
             ├── EdgeDetector ×2  sig1 / sig2 的边沿检测（Rising；边沿检测输出再统一打一拍）
             └── DspCounter ×2  DSP 域计数器（FPGA 为 DSP48E1 累加器、ASIC 为分段流水线），分别累计 edgeCnt / phaseCnt（计数器主体由 clear 清零——FPGA 是同步清零、ASIC 接寄存器异步复位端；ASIC 的 `io.value` 直接取各段寄存器、没有输出对齐链，停止使能后等段间进位传播 `asicDspCounterPipeline - 1`（当前 15）拍再读，PhaseMeter 的停止响应按同样深度延后）
 
@@ -300,7 +300,7 @@ uv run python -m dpm_host gui             # PySide6 GUI
 | 离线验收演练 | `bash ps/tools/onboard_accept_sim.sh`                          | C 验证台经 pty 跑完整验收流程（80 点扫描）                         |
 | 综合实现签核 | `uv run dpm-vivado-flow` + `build/vivado` 下的时序报告         | 450MHz：WNS +0.271ns / WHS +0.019ns / 0 失败端点（稳定性需按 RTL 版本复跑） |
 | 上板验收     | `uv run python ps/tools/onboard_accept.py --port /dev/ttyUSB0` | JTAG 冷启动 + 串口链路 + 协议 + 80 点扫描                          |
-| ASIC 实现    | `uv run dpm-asic-flow`                                         | Yosys + OpenROAD sky130 HD：450MHz dspClock（ss setup +0.231ns、hold +0.277ns）、ss 综合、ss/tt/ff MCMM、利用率 60%、0 DRC/天线 |
+| ASIC 实现    | `uv run dpm-asic-flow`                                         | Yosys + OpenROAD sky130 HD：450MHz dspClock（ss setup +0.216ns、hold +0.213ns）、ss 综合、ss/tt/ff MCMM、利用率 60%、0 DRC/天线 |
 
 > 上表的**综合实现签核**已于 2026-11-23 用当前 HEAD 的 RTL 重跑（单次实现，数据见
 > [`vivado/README.md`](vivado/README.md)）；**上板验收**仍是 2026-10-19 的记录。

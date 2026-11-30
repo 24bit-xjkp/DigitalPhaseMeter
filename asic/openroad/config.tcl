@@ -1,6 +1,7 @@
 # DigitalPhaseMeterTop ASIC 流程公共配置（OpenROAD Tcl）
 #
-# 由 01_floorplan.tcl / 02_place.tcl / 03_cts.tcl / 04_route_opt.tcl / 05_route.tcl 依次 source。
+# 由 01_floorplan.tcl / 02_place.tcl / 03_cts.tcl / 04_grt.tcl / 05_drt.tcl /
+# 06_report.tcl 依次 source。
 # 04 是全局布线 + 布线前修复阶段（ORFS global_route），05 是详细布线阶段（ORFS
 # detail_route），05 直接消费 04 写出的 guide，不再重新全局布线。
 # 所有阶段都从仓库根执行，构建产物写到 build/asic/openroad/。
@@ -25,6 +26,17 @@ set PDK_LIB [file join $PDK libraries sky130_fd_sc_hd latest]
 
 set TECH_LEF [file join $BUILD sky130_fd_sc_hd.tlef]
 set CELL_LEF [file join $BUILD sky130_fd_sc_hd_cells.lef]
+# 硬宏模式（DPM_PHASEDET_MACRO=1，由 `dpm-asic-flow --phasedet-macro` 导出）：
+# PhaseMeter 是一个独立的 HS block，顶层只读它的 LEF 抽象与接口 Liberty 模型，
+# 不再读 HS 标准单元库、也不把 HS 单元摊进顶层。宏的构建产物由
+# asic/openroad/macro/ 下的脚本生成。
+set MACRO_MODE 0
+if {[info exists ::env(DPM_PHASEDET_MACRO)] && [string trim $::env(DPM_PHASEDET_MACRO)] eq "1"} {
+    set MACRO_MODE 1
+}
+set MACRO_LEF [file join $BUILD macro phase_meter_macro.lef]
+set MACRO_LIB [file join $BUILD macro phase_meter_macro.lib]
+set MACRO_DESIGN PhaseMeter
 
 # ---------------------------------------------------------------------------
 # MCMM：ss/tt/ff 三个 corner
@@ -33,9 +45,21 @@ set CELL_LEF [file join $BUILD sky130_fd_sc_hd_cells.lef]
 # 也是 450MHz setup 的最慢 corner；tt/ff 覆盖 typical/fast 与 hold 检查。
 # 三个 corner 的库由 `dpm-asic-flow synth` 调用 `dpm-prepare-pdk` 准备（默认全部三个）；
 # 单独跑 OpenROAD 阶段时若缺库，下面有 file exists 检查给出明确错误。
+# 顶层始终只读 HD 库；硬宏模式下再加一份宏的接口 Liberty 模型。
 set SS_LIB [file join $BUILD sky130_fd_sc_hd__ss_100C_1v60.lib]
 set TT_LIB [file join $BUILD sky130_fd_sc_hd__tt_025C_1v80.lib]
 set FF_LIB [file join $BUILD sky130_fd_sc_hd__ff_100C_1v95.lib]
+if {$MACRO_MODE} {
+    set SS_LIBS [list $SS_LIB $MACRO_LIB]
+    set TT_LIBS [list $TT_LIB $MACRO_LIB]
+    set FF_LIBS [list $FF_LIB $MACRO_LIB]
+    set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB $MACRO_LIB]
+} else {
+    set SS_LIBS [list $SS_LIB]
+    set TT_LIBS [list $TT_LIB]
+    set FF_LIBS [list $FF_LIB]
+    set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB]
+}
 set MCMM_SCENES {ss tt ff}
 set PRIMARY_SCENE ss
 # 三个 scene 共用一个 SDC mode：约束只读一次，set_scene 切场景时都生效
@@ -47,10 +71,10 @@ set FLOORPLAN_DB  [file join $OR_BUILD 01_floorplan.odb]
 set FLOORPLAN_DEF [file join $OR_BUILD 01_floorplan.def]
 set PLACE_DB      [file join $OR_BUILD 02_place.odb]
 set CTS_DB        [file join $OR_BUILD 03_cts.odb]
-set PREP_GUIDE    [file join $OR_BUILD 04_route_opt.guide]
-set ROUTE_OPT_DB  [file join $OR_BUILD 04_route_opt.odb]
-set DRC_RPT       [file join $OR_BUILD 05_route_drc.rpt]
-set MAZE_LOG      [file join $OR_BUILD 05_route_maze.log]
+set GRT_GUIDE     [file join $OR_BUILD 04_grt.guide]
+set GRT_DB        [file join $OR_BUILD 04_grt.odb]
+set DRC_RPT       [file join $OR_BUILD 05_drt_drc.rpt]
+set MAZE_LOG      [file join $OR_BUILD 05_drt_maze.log]
 set FINAL_DEF     [file join $OR_BUILD final.def]
 set FINAL_DB      [file join $OR_BUILD final.odb]
 set FINAL_NETLIST [file join $OR_BUILD final.v]
@@ -121,6 +145,7 @@ set DETAIL_PAD    1
 #   DPM_GRT_CRITICAL_NETS      global_route -critical_nets_percentage（默认 20，0 关闭）
 #   DPM_USEFUL_SKEW            clock_tree_synthesis -useful_skew（默认 0）
 #   DPM_REPAIR_SETUP_MARGIN    repair_timing -setup_margin（ns，默认 1.0）
+#   DPM_REPAIR_HOLD_MARGIN     repair_timing -hold_margin（ns，默认 0.05）
 #   DPM_GATE_CLONING           repair_timing 允许 gate cloning（默认 1）
 #   DPM_PLACE_RESYNTH_ITERS    布局阶段迭代 resynth 次数（默认 2，0 关闭）
 #   DPM_PLACE_RESYNTH_MODE     plain | anneal | genetic（默认 anneal）
@@ -132,6 +157,7 @@ set VIRTUAL_CTS_MAX_SKEW [env_float DPM_VIRTUAL_CTS_MAX_SKEW 0.05]
 set GRT_CRITICAL_NETS    [env_int   DPM_GRT_CRITICAL_NETS 20]
 set USEFUL_SKEW          [env_flag  DPM_USEFUL_SKEW 0]
 set REPAIR_SETUP_MARGIN  [env_float DPM_REPAIR_SETUP_MARGIN 1.0]
+set REPAIR_HOLD_MARGIN   [env_float DPM_REPAIR_HOLD_MARGIN 0.05]
 set ALLOW_GATE_CLONING   [env_flag  DPM_GATE_CLONING 1]
 
 # 布局阶段的迭代重综合（默认 2 次）：初始全量布局 + detailed placement 之后，
@@ -164,6 +190,9 @@ if {$GRT_CRITICAL_NETS < 0 || $GRT_CRITICAL_NETS > 100} {
 }
 if {$REPAIR_SETUP_MARGIN < 0.0} {
     error "DPM_REPAIR_SETUP_MARGIN 必须 >= 0，收到 $REPAIR_SETUP_MARGIN"
+}
+if {$REPAIR_HOLD_MARGIN < 0.0} {
+    error "DPM_REPAIR_HOLD_MARGIN 必须 >= 0，收到 $REPAIR_HOLD_MARGIN"
 }
 if {$VIRTUAL_CTS_MAX_SKEW < 0.0 || $VIRTUAL_CTS_MAX_SKEW > 1.0} {
     error "DPM_VIRTUAL_CTS_MAX_SKEW 必须在 0..1，收到 $VIRTUAL_CTS_MAX_SKEW"
@@ -223,9 +252,16 @@ foreach side $::IO_SIDES {
 
 # 三个 corner 的 liberty 由 `dpm-prepare-pdk` 生成；缺失时给出明确提示，
 # 避免跑完综合才发现 OpenROAD 找不到 tt/ff。
-foreach lib [list $SS_LIB $TT_LIB $FF_LIB] {
+foreach lib $ALL_LIBS {
     if {![file exists $lib]} {
         error "缺少 MCMM 时序库 $lib。请先运行 `uv run dpm-asic-flow synth`，或直接运行 `uv run dpm-prepare-pdk` 生成三个 corner 的库。"
+    }
+}
+if {$MACRO_MODE} {
+    foreach path [list $MACRO_LEF $MACRO_LIB] {
+        if {![file exists $path]} {
+            error "缺少 PhaseMeter 硬宏产物 $path。请先运行 `uv run dpm-asic-flow synth --phasedet-macro`（或 floorplan 阶段，它会自动构建宏）。"
+        }
     }
 }
 if {![file exists $SDC]} {
@@ -236,7 +272,7 @@ if {![file exists $SDC]} {
 set SIGNAL_LAYERS met1-met5
 set CLOCK_LAYERS  met3-met5
 
-# 常用单元
+# 常用单元（顶层始终是 HD；PhaseMeter 的单元只在独立宏 block 里）
 set TAPCELL_MASTER  sky130_fd_sc_hd__tapvpwrvgnd_1
 set TAPCELL_DISTANCE 14
 set TIE_LO  sky130_fd_sc_hd__conb_1/LO
@@ -277,8 +313,10 @@ proc log_stage {message} {
 }
 
 # repair_timing 的公共选项：默认跳过 gate cloning（与交付基线一致），
-# DPM_REPAIR_SETUP_MARGIN 给 setup 修复加正余量，让修复在 slack 已经为正时
-# 仍继续优化（例如给最差路径留出互连/时钟余量）。
+# DPM_REPAIR_SETUP_MARGIN / DPM_REPAIR_HOLD_MARGIN 给 setup / hold 修复加正余量，
+# 让修复在 slack 已经为正时仍继续优化（例如给最差路径留出互连/时钟余量）。
+# hold margin 默认 0.05ns：450MHz 的 tt/ff hold 在 segmented-clear removal 路径上
+# 只有 -2/-9ps；04 的 GRT 修复按 0 处理，05_drt 在详细布线前再做一次 hold 修复。
 proc repair_timing_options {} {
     set opts {}
     if {!$::ALLOW_GATE_CLONING} {
@@ -286,6 +324,9 @@ proc repair_timing_options {} {
     }
     if {$::REPAIR_SETUP_MARGIN > 0.0} {
         lappend opts -setup_margin $::REPAIR_SETUP_MARGIN
+    }
+    if {$::REPAIR_HOLD_MARGIN > 0.0} {
+        lappend opts -hold_margin $::REPAIR_HOLD_MARGIN
     }
     return $opts
 }
@@ -309,29 +350,37 @@ proc prepare_timing_driven_grt {} {
     }
 }
 
-# 读入 ss/tt/ff 三个 corner 的 liberty。
-# read_db 不会恢复 STA 侧状态，02/03/04/05 阶段重新读时必须走这里。
+# 读入 ss/tt/ff 三个 corner 的顶层 liberty（硬宏模式再加宏接口模型）。
+# 注意：read_db 会建立/链接 STA 网络，之后再 read_liberty 会崩溃
+# （OpenROAD 26Q4 实测 SIGSEGV），所以 02/03/04/05/06 阶段必须按
+#
+#     read_mcmm_liberty   ;# 先读库
+#     read_db ...
+#     define_mcmm_scenes  ;# 再读 SDC、建 scene
+#
+# 的顺序调用。
 proc read_mcmm_liberty {} {
-    foreach lib [list $::SS_LIB $::TT_LIB $::FF_LIB] {
+    foreach lib $::ALL_LIBS {
         read_liberty $lib
+    }
+    # 已知单元缺陷：sky130_fd_sc_hd__a2111oi_0 在本仓库的 PDK GDS 里有 magic
+    # licon.8a 违规（open_pdks 已修订该单元版图；KLayout deck 不报这条规则）。
+    # 综合库已把它去掉，这里再禁止 OpenROAD 的 sizing/repair 重新引入。
+    if {[catch {set_dont_use [get_lib_cells sky130_fd_sc_hd__a2111oi_0]} err]} {
+        puts "==> 提示：sky130_fd_sc_hd__a2111oi_0 不在已读 liberty 中，跳过 dont_use（$err）"
     }
 }
 
 # 建 ss/tt/ff 三个 scene 并读 SDC。
 # 三个 scene 共用同一个 SDC mode：read_sdc -mode 只写一次，set_scene 切场景后
-# 时钟/输入输出延迟/异步时钟组等约束在三个 scene 上都生效。
+# 时钟/输入输出延迟/异步时钟组等约束在三个 scene 上都生效。每个 scene 使用
+# 该 corner 的顶层 HD 库（硬宏模式再加宏接口模型）。
 proc define_mcmm_scenes {} {
     read_sdc -mode $::SDC_MODE $::SDC
-    define_scene ss -liberty $::SS_LIB -mode $::SDC_MODE
-    define_scene tt -liberty $::TT_LIB -mode $::SDC_MODE
-    define_scene ff -liberty $::FF_LIB -mode $::SDC_MODE
+    define_scene ss -liberty $::SS_LIBS -mode $::SDC_MODE
+    define_scene tt -liberty $::TT_LIBS -mode $::SDC_MODE
+    define_scene ff -liberty $::FF_LIBS -mode $::SDC_MODE
     set_scene $::PRIMARY_SCENE
-}
-
-# read_db 之后 STA 的 liberty / scene / SDC 都不会自动恢复，重新读一遍。
-proc reload_timing {} {
-    read_mcmm_liberty
-    define_mcmm_scenes
 }
 
 # 单场景 WNS/TNS。report_worst_slack / report_tns 在 MCMM 下给的是全场景最差值，
@@ -352,8 +401,11 @@ proc set_sky130_wire_rc {} {
 
 proc set_sky130_routing_layers {} {
     set_routing_layers -signal $::SIGNAL_LAYERS -clock $::CLOCK_LAYERS
+    # 硬宏占掉 core 一角后剩余 L 形区域更紧，40% adjustment 会让 GRT 报
+    # GRT-0116 拥塞；宏模式降到 0.2。
+    set adjustment [expr {$::MACRO_MODE ? 0.2 : 0.4}]
     foreach layer {met1 met2 met3 met4 met5} {
-        set_global_routing_layer_adjustment $layer 0.4
+        set_global_routing_layer_adjustment $layer $adjustment
     }
 }
 
@@ -418,7 +470,7 @@ proc report_stage {name} {
 }
 
 # 对 ss/tt/ff 分别报告 setup/hold 路径：summary 格式给出 startpoint/endpoint/slack。
-# 04（布线前）与 05（最终）都用它；05 另外对主场景再打一份完整路径。
+# 06_report 从 final DB 重新读回后使用；另外对主场景再打一份完整路径。
 proc report_mcmm_timing {} {
     log_stage "MCMM 时序：ss/tt/ff 的 setup/hold"
     foreach scene $::MCMM_SCENES {

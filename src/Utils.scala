@@ -97,6 +97,6 @@ trait TopModule(using cfg: Config) extends RawModule with ImplicitClock with Imp
     val clock = IO(Input(Clock()))
     val resetn = IO(Input(AsyncReset()))
 
-    protected val reset = ResetSynchronizer(clock, resetn)
+    protected val reset = ResetSynchronizer(clock, resetn, false)
     override protected def implicitClock = clock
     override protected def implicitReset = reset

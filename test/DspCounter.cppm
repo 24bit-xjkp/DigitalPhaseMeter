@@ -14,7 +14,10 @@ module;
 //   - ASIC：`asicDspCounterPipeline` 段流水线，io_value 是各段的**原始**寄存器（已去掉输出
 //     对齐延迟链）。段间进位是寄存的，计数刚跨过段边界时高段要晚一拍才收到进位，所以撤销
 //     使能后要等 `asicDspCounterPipeline - 1` 拍让进位传播完，输出才是最终计数值；
-//     PhaseMeter 也是按同样的延迟读取。ASIC 的 clear 走异步复位端，清零同拍生效。
+//     PhaseMeter 也是按同样的延迟读取。ASIC 的 clear 接在每一段计数寄存器的异步复位端，
+//     但各段的复位是**分段**的：block0 用 clear 本拍，block i 用 clear 延迟 i 拍
+//     （见 src/DspCounter.scala 的 clearPipeline），因此完整 32 位输出要等
+//     `asicDspCounterPipeline - 1` 拍才全部归零。
 //
 // doctest 断言宏在这里展开（模块内部使用），因此公共模块的消费者仍需 import
 // verilator_utils.full 以获得 doctest 实体。
@@ -36,9 +39,10 @@ export namespace dsp_counter_test
     constexpr inline dut_context_option ctx_opt{.time_precision = verilator_time_unit::ns};
 
     /// DUT 端口包装。两个实现只有 clock / io_clear / io_enable / io_value 四个功能端口；
-    /// 生成 SV 里虽然声明了隐式 `reset`，但 DspCounter 的寄存器全部由 `io_clear` 复位，
-    /// `reset` 不参与任何逻辑，因此这里不驱动它（Verilator 保持 0）。FPGA 版的 `io_clear`
-    /// 是同步清零，ASIC 版接在计数寄存器的异步复位端（`dfrtp` 的 RESET_B）。
+    /// 生成 SV 里虽然声明了隐式 `reset`，但 DspCounter 的计数寄存器全部由 `io_clear` 复位，
+    /// `reset` 不参与任何计数或清零逻辑（ASIC 的 clear 延迟链寄存器在生成 SV 里也没有复位端），
+    /// 因此这里不驱动它（Verilator 保持 0）。FPGA 版的 `io_clear` 是同步清零；ASIC 版接在
+    /// 每段计数寄存器的异步复位端（`dfrtp` 的 RESET_B），且各段错开 1 拍释放。
     ///
     /// 字段与 DUT 类型无关，所以这里不是模板；只有构造函数需要具体 DUT 类型。
     struct port_t
@@ -63,8 +67,9 @@ export namespace dsp_counter_test
     /// @param port        已绑定 DUT 的端口包装
     /// @param settle      撤销使能后，输出稳定到最终计数值所需的拍数：FPGA 为 0（输出即寄存器），
     ///                    ASIC 为 `asicDspCounterPipeline - 1`（等段间进位传播完）。
-    /// @param clear_edges clear 置起后到输出归零经过的时钟边沿数：ASIC 为 0（异步复位，同拍清零），
-    ///                    FPGA 为 1（同步清零，下一个上升沿生效）。
+    /// @param clear_edges clear 置起后到**完整 32 位输出**归零经过的时钟上升沿数：FPGA 为 1
+    ///                    （同步清零，下一个上升沿生效），ASIC 为 `asicDspCounterPipeline - 1`
+    ///                    （clear 按段错开：block0 当拍清零，block i 延迟 i 拍，最后一段最晚）。
     /// @param block_mask  最低段的位掩码：单级累加器（FPGA）为全 1，ASIC 分段流水线为
     ///                    `(1 << ceil(cntWidth / depth)) - 1`。计数过程中只有最低段逐拍准确，
     ///                    更高段要等进位逐级传来，所以计数期间的逐拍断言只比较这一段。
@@ -90,24 +95,12 @@ export namespace dsp_counter_test
         CHECK_EQ(port.value_of(), 8zu);
 
         // clear 与 enable 同时有效 → clear 优先。
-        // 异步复位的实现在下降沿重新评估后就已经清零；同步清零的实现在下一个上升沿才清零。
+        // ASIC 的分段 clear 按段错开，完整 32 位输出要等 clear_edges 个上升沿才全部归零；
+        // FPGA 的同步清零在第一个上升沿生效。两种实现在清过程中都不应该再累加。
         port.io_clear = 1;
         port.io_enable = 1;
-        if(clear_edges == 0zu)
-        {
-            co_await wait_verify(port.clock, 1, edge_enum::falling);
-            CHECK_EQ(port.value_of(), 0zu);
-        }
-        else
-        {
-            co_await wait_stimulate(port.clock);
-            for(std::uint64_t i{0}; i < clear_edges; ++i)
-            {
-                CHECK_NE(port.value_of(), 0zu);
-                co_await wait_verify(port.clock);
-            }
-            CHECK_EQ(port.value_of(), 0zu);
-        }
+        for(std::uint64_t i{0}; i < clear_edges; ++i) { co_await wait_verify(port.clock); }
+        CHECK_EQ(port.value_of(), 0zu);
         // clear 有效期间即使 enable=1 也保持 0
         for(auto i{0zu}; i < 2zu; ++i)
         {
@@ -136,7 +129,8 @@ export namespace dsp_counter_test
     /// 达到 bit31 需要 2^31 拍（约 8.6s 仿真时间），在回归里不可行；这里覆盖到 bit16 及其
     /// 以上的高段，进位结构对更高段是同一套逻辑（未覆盖风险见交付报告）。
     /// @param settle      撤销使能后输出稳定所需的拍数
-    /// @param clear_edges clear 置起后输出归零经过的边沿数
+    /// @param clear_edges clear 置起后完整输出归零经过的时钟上升沿数（ASIC 为分段 clear 的
+    ///                    错开拍数 `asicDspCounterPipeline - 1`，FPGA 为 1）
     [[nodiscard]] task<void> cross_boundary(port_t& port, std::uint64_t settle, std::uint64_t clear_edges)
     {
         /// 目标计数值：65540 = 0x1_0004，跨过 16 位边界并让高段稳定进位。
@@ -171,19 +165,12 @@ export namespace dsp_counter_test
         for(std::uint64_t i{0}; i < settle; ++i) { co_await wait_verify(port.clock); }
         CHECK_EQ(port.value_of(), target_count + 4zu);
 
-        // 跨过 16 位之后 clear 仍然优先
+        // 跨过 16 位之后 clear 仍然优先。此时输出 0x1_0004：bit0..1 属 block0，
+        // bit16 起属 block8。分段 clear 下 block8 要等 8 拍才清零，所以必须等满
+        // clear_edges 拍再检查完整输出。
         port.io_clear = 1;
-        if(clear_edges == 0zu)
-        {
-            co_await wait_verify(port.clock, 1, edge_enum::falling);
-            CHECK_EQ(port.value_of(), 0zu);
-        }
-        else
-        {
-            co_await wait_stimulate(port.clock);
-            for(std::uint64_t i{0}; i < clear_edges; ++i) { co_await wait_verify(port.clock); }
-            CHECK_EQ(port.value_of(), 0zu);
-        }
+        for(std::uint64_t i{0}; i < clear_edges; ++i) { co_await wait_verify(port.clock); }
+        CHECK_EQ(port.value_of(), 0zu);
 
         co_await wait_stimulate(port.clock, 2);
         co_await eval_finish();
@@ -217,7 +204,7 @@ export namespace dsp_counter_test
     ///
     /// `dut_context` 是模板，因此这里是本模块唯一还需要 DUT 类型的地方；主体逻辑在上面的
     /// 非模板协程里。`settle` 是撤销使能后输出稳定所需的拍数，`clear_edges` 是 clear
-    /// 置起后输出归零经过的边沿数，`block_mask` 是最低段的位掩码。
+    /// 置起后完整输出归零经过的时钟上升沿数，`block_mask` 是最低段的位掩码。
     template <typename dut_t>
     void run_enable_clear(std::uint64_t settle, std::uint64_t clear_edges, std::uint64_t block_mask)
     {

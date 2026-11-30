@@ -23,7 +23,16 @@ set DSP_PERIOD_PS [expr {round(1000000.0 / $DSP_FREQ_MHZ)}]
 create_clock -name clock -period 20.0 [get_ports clock]
 create_clock -name dspClock -period [expr {$DSP_PERIOD_PS / 1000.0}] [get_ports dspClock]
 
-set_clock_uncertainty -setup 0.3 [get_clocks {clock dspClock}]
+# setup uncertainty 可由 DPM_CLOCK_UNCERTAINTY 覆盖；单独跑 Tcl 时默认 0.3ns，
+# `dpm-asic-flow --phasedet-macro` 混合流程默认 0.25ns；hold 固定 0.1ns。
+set CLOCK_UNCERTAINTY 0.3
+if {[info exists ::env(DPM_CLOCK_UNCERTAINTY)] && [string trim $::env(DPM_CLOCK_UNCERTAINTY)] ne ""} {
+    set CLOCK_UNCERTAINTY [string trim $::env(DPM_CLOCK_UNCERTAINTY)]
+}
+if {![string is double -strict $CLOCK_UNCERTAINTY] || $CLOCK_UNCERTAINTY < 0.0} {
+    error "DPM_CLOCK_UNCERTAINTY 必须是非负数（单位 ns），收到 $CLOCK_UNCERTAINTY"
+}
+set_clock_uncertainty -setup $CLOCK_UNCERTAINTY [get_clocks {clock dspClock}]
 set_clock_uncertainty -hold 0.1 [get_clocks {clock dspClock}]
 set_clock_transition 0.1 [get_clocks {clock dspClock}]
 

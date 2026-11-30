@@ -28,10 +28,10 @@ import chisel3.*
   *   - **片内信号源**：PL 内 MMCM（`dpm_mmcm_src`，动态可重配置）以主时钟为参考产生**两路同频、相位差可调**的 时钟，频率与相位差都由 MMCM 的配置寄存器通过 DRP
   *     设定；两路时钟对测量域同样是异步输入，与外部引脚 共用同一条采样链。
   *
-  * 时钟与复位：`clock` 是主时钟（低速域，PS 的 FCLK_CLK0，50MHz），`resetn` 是 PS 送来的低有效 异步复位。**每个时钟域各例化一个
-  * `ResetSynchronizer`**（异步置位、与各自时钟同步释放）：主时钟域的 `reset` 与 `clock` 同步，作为本模块的 `ImplicitReset` 交给 `ControlRegs` /
-  * `Axi4LiteSlave` / `Controller`；`dspReset` 与 `dspClock` 同步，由 `Controller` 交给高速域的
-  * `PhaseMeter`。复位释放必须与**消费它的时钟**同域：两个时钟都源自 MMCM、 相位关系不固定，拿主时钟域的复位去释放高速域的寄存器会在释放沿上违反建立/保持时间。
+  * 时钟与复位：`clock` 是主时钟（低速域，PS 的 FCLK_CLK0，50MHz），`resetn` 是 PS 送来的低有效 异步复位。顶层只在主时钟域例化 一个 `ResetSynchronizer`：`resetn`
+  * 异步置位、与 `clock` 同步释放，输出作为 `ControlRegs` / `Axi4LiteSlave` / `Controller` 的隐式复位。 高速域（`dspClock`）的复位同步器在 `PhaseMeter`
+  * 内部：`Controller` 把本域的高有效 `reset` 接到 `PhaseMeter.reset`，由宏内的 `ResetSynchronizer` 按 `dspClock`
+  * 再同步释放。复位释放必须与**消费它的时钟**同域：两个时钟都源自 MMCM、 相位关系不固定， 拿主时钟域的复位直接释放高速域的寄存器会在释放沿上违反建立/保持时间。
   *
   * 平台选择：`cfg.platform` 决定实现风格。`Config.fpga` 是默认的 FPGA 实现（DSP 计数器用 DSP48E1 累加器、复位为同步 `Bool`）；`Config.asic` 是 ASIC 实现（DSP
   * 计数器为 `asicDspCounterPipeline` 级分段流水线、复位为 `AsyncReset`）。平台由生成主类显式选择，同一份代码生成两份产物： `EmitDigitalPhaseMeterTop` →

@@ -2,20 +2,25 @@
 """用 KLayout 把 OpenROAD 的 routed DEF 与 sky130 单元 GDS 合并成最终版图。
 
 OpenROAD 26Q4 的二进制不带 write_gds，因此最后一步用 KLayout 的 LEF/DEF 读取器：
-DEF 里的标准单元实例从 PDK 的 ``cells/*/*.gds`` 取版图，布线几何与 via 由 DEF/LEF
-生成。DEF 的 LEF 层名会显式映射回 sky130 的 GDS 层号，避免走线落到 LEF 顺序的
-回退层。只作为交付用的版图视图；DRC / LVS 签核不在本流程范围内。
+DEF 里的标准单元实例从 PDK 的 ``cells/*/*.gds`` 取版图（顶层始终是 HD；硬宏模式
+另给宏自己的 GDS），布线几何与 via 由 DEF/LEF 生成。DEF 的 LEF 层名会显式映射回
+sky130 的 GDS 层号，避免走线落到 LEF 顺序的回退层。交付 GDS 默认写入 DEF 的
+pin 金属（``--def-pins``）并用同层金属填掉 < 0.2um² 的 met3 小孔
+（``--fill-met3-holes``）：pin 金属是真实版图的一部分，不写会让宏 pin 只剩走线
+残端、DRC 报最小面积；小孔是 pin 与 pin-access 走线围出来的（sky130 m3.7）。
+label、单元外框、obstruction/blockage 等辅助图层仍然不写。DRC/LVS 签核用
+``uv run dpm-asic-signoff``（见 ``asic/README.md``）。
 
 同时生成与 GDS 同名的 ``.lyp`` 图层配置文件，供 KLayout 查看时显示层名与可见性；
 颜色不在文件里指定，由 KLayout 使用默认调色板分配。
 
 用法示例：
-    python3 asic/openroad/06_gds.py \
+    python3 asic/openroad/07_gds.py \
         --def build/asic/openroad/final.def \
         --output build/asic/openroad/dpm_asic.gds \
         --tech-lef build/asic/sky130_fd_sc_hd.tlef \
         --cells-lef build/asic/sky130_fd_sc_hd_cells.lef \
-        --cells-dir /home/luo/skywater-pdk/.../cells
+        --cells-dir /home/luo/skywater-pdk/.../sky130_fd_sc_hd/latest/cells
 """
 
 from __future__ import annotations
@@ -23,7 +28,9 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -123,6 +130,66 @@ def write_lyp(path: Path, present_layers: set[tuple[int, int]]) -> None:
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
+def patch_lef_foreign_names(lef_files: list[str], cell_gds: list[str], workdir: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """把 LEF 里对不上单元 GDS 顶层名的 ``FOREIGN`` 改写成 MACRO 名。
+
+    KLayout 的 DEF 读取器按 LEF 的 FOREIGN 名在 ``macro_layout_files`` 里找单元版图。
+    sky130 HS 库里的 diode 与 fill_diode 在 open_pdks re-export 后，GDS 顶层名是
+    ``sky130_fd_sc_hs__*``，但 LEF 的 FOREIGN 仍是 PDK 内部名 ``scs8hs_*``；KLayout
+    找不到时就建一个空单元，这几个器件在合并出的 GDS 里**没有版图几何**（magic 读
+    这样的 GDS 会因“用了未定义的单元”直接失败）。把 FOREIGN 改写成 MACRO 名后
+    KLayout 就能取到真实版图。
+
+    只在“FOREIGN 名没有对应单元 GDS”时改写，FOREIGN 与 GDS 名本来就一致的库不受
+    影响。改写后的 LEF 副本写进 ``workdir``，返回副本路径列表与被改写的 (MACRO, 原名)。
+    """
+
+    layout_names = {os.path.splitext(os.path.basename(path))[0] for path in cell_gds}
+    patched: list[str] = []
+    changed: list[tuple[str, str]] = []
+    for path in lef_files:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        blocks = re.split(r"(?m)^(?=MACRO\s)", text)
+        for index, block in enumerate(blocks):
+            match = re.match(r"MACRO\s+(\S+)", block)
+            if not match:
+                continue
+            macro = match.group(1)
+
+            def repl(foreign_match: re.Match[str], macro: str = macro) -> str:
+                foreign = foreign_match.group(2)
+                if foreign != macro and foreign not in layout_names:
+                    changed.append((macro, foreign))
+                    return f"{foreign_match.group(1)}FOREIGN {macro} ;"
+                return foreign_match.group(0)
+
+            blocks[index] = re.sub(r"(?m)^(\s*)FOREIGN\s+(\S+)\s*;", repl, block)
+        target = Path(workdir) / os.path.basename(path)
+        target.write_text("".join(blocks), encoding="utf-8")
+        patched.append(str(target))
+    return patched, changed
+
+
+def fill_met3_holes(layout: "kdb.Layout", cell: "kdb.Cell", met3_layer: int, max_area_um2: float = 0.2) -> int:
+    """用 met3 金属填掉顶层单元（含子单元）里面积小于 ``max_area_um2`` 的孔。
+
+    sky130 的 m3.7 要求金属孔面积 >= 0.2um²。宏 pin 与内部 pin-access 走线在
+    右边缘会围出 ~0.18um² 的小孔：孔被同一块（同一网络的）金属完全包围，用
+    同层金属填实既不改连接关系，也不会引入新的间距问题。只填顶层单元里的孔，
+    子单元的孔由各自的 GDS 流程负责（宏单独出 GDS 时它就是顶层）。
+    """
+
+    region = kdb.Region(cell.begin_shapes_rec(met3_layer))
+    region.merge()
+    holes = region.holes()
+    filled = 0
+    for polygon in holes.each():
+        if polygon.area() * layout.dbu * layout.dbu < max_area_um2:
+            cell.shapes(met3_layer).insert(polygon)
+            filled += 1
+    return filled
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="用 KLayout 把 DEF 与 sky130 单元 GDS 合并成最终版图",
@@ -137,25 +204,65 @@ def main() -> int:
     )
     parser.add_argument("--tech-lef", required=True, help="PDK 技术 LEF")
     parser.add_argument("--cells-lef", required=True, help="合并后的单元 LEF")
-    parser.add_argument("--cells-dir", required=True, help="PDK 单元 GDS 目录")
+    parser.add_argument("--cells-dir", required=True, help="PDK HD 单元 GDS 目录")
+    parser.add_argument("--macro-lef", help="硬宏 block 的 LEF 抽象（硬宏流程需要）")
+    parser.add_argument("--macro-gds", help="硬宏 block 单独合并出的 GDS（含与 LEF 同名的顶层单元）")
+    parser.add_argument(
+        "--def-pins",
+        action="store_true",
+        help="把 DEF 的 pin 金属按 drawing 层写进 GDS（默认不写；用于补全版图做 DRC 复核）",
+    )
+    parser.add_argument(
+        "--fill-met3-holes",
+        action="store_true",
+        help="用 met3 填掉面积 < 0.2um² 的小孔（sky130 m3.7），默认不填",
+    )
     args = parser.parse_args()
 
-    for path in (args.def_file, args.tech_lef, args.cells_lef, args.cells_dir):
+    if not os.path.exists(args.def_file):
+        print(f"[gds] 错误：{args.def_file} 不存在", file=sys.stderr)
+        return 1
+
+    lef_files = [args.tech_lef, args.cells_lef]
+    cell_dirs = [args.cells_dir]
+    if args.macro_lef:
+        lef_files.append(args.macro_lef)
+    if args.macro_gds and not os.path.exists(args.macro_gds):
+        print(f"[gds] 错误：{args.macro_gds} 不存在", file=sys.stderr)
+        return 1
+    for path in lef_files:
         if not os.path.exists(path):
             print(f"[gds] 错误：{path} 不存在", file=sys.stderr)
             return 1
 
-    cell_gds = sorted(glob.glob(os.path.join(args.cells_dir, "*", "*.gds")))
+    cell_gds = []
+    if args.macro_gds:
+        # 宏在 DEF 里是 CLASS BLOCK 的实例，KLayout 的 macro_resolution_mode=2
+        # 按单元名从 macro_layout_files 里找它的真实版图。
+        cell_gds.append(args.macro_gds)
+    for cells_dir in cell_dirs:
+        found = sorted(glob.glob(os.path.join(cells_dir, "*", "*.gds")))
+        if not found:
+            print(f"[gds] 错误：{cells_dir} 下没有单元 GDS", file=sys.stderr)
+            return 1
+        cell_gds.extend(found)
     if not cell_gds:
         print(f"[gds] 错误：{args.cells_dir} 下没有单元 GDS", file=sys.stderr)
         return 1
+
+    # KLayout 按 FOREIGN 名找单元版图；把对不上 GDS 顶层名的 FOREIGN 改写成 MACRO 名
+    # （见 patch_lef_foreign_names），否则 diode/fill_diode 会是空单元。
+    lef_tempdir = tempfile.TemporaryDirectory(prefix="dpm_gds_lef_")
+    lef_files, foreign_fixes = patch_lef_foreign_names(lef_files, cell_gds, lef_tempdir.name)
+    for macro, foreign in foreign_fixes:
+        print(f"[gds] LEF FOREIGN 名修正：{macro}（LEF 原为 {foreign}）")
 
     options = kdb.LoadLayoutOptions()
     # macro 几何来自 macro_layout_files，LEF 里找不到 MACRO 是预期情况，
     # 关掉 KLayout 的这类告警（真正影响几何的错误仍会以异常/空版图暴露）
     options.warn_level = 0
     config = options.lefdef_config
-    config.lef_files = [args.tech_lef, args.cells_lef]
+    config.lef_files = lef_files
     # 2 = 不用 LEF 几何生成宏，改用 macro_layout_files 里 GDS 的真实版图
     config.macro_resolution_mode = 2
     config.macro_layout_files = cell_gds
@@ -167,10 +274,11 @@ def main() -> int:
     for lef_name, (layer, datatype) in SKY130_LEF_TO_GDS.items():
         config.layer_map.map(f"{lef_name}: {layer}/{datatype}")
 
-    # 交付版图只保留工艺几何：不生成 DEF pin/label、LEF obstruction/blockage/fill
-    # 以及单元外框等辅助图层（单元 GDS 里的 label 仍原样保留）。
+    # 交付版图只保留工艺几何：pin 由 --def-pins 显式写入（真实金属），
+    # label、LEF obstruction/blockage/fill 与单元外框等辅助图层不写
+    # （单元 GDS 里的 label 仍原样保留）。
     config.produce_cell_outlines = False
-    config.produce_pins = False
+    config.produce_pins = args.def_pins
     config.produce_labels = False
     config.produce_lef_pins = False
     config.produce_lef_labels = False
@@ -184,6 +292,30 @@ def main() -> int:
     if top is None:
         print("[gds] 错误：读取 DEF 后没有顶层单元", file=sys.stderr)
         return 1
+    if args.def_pins:
+        # KLayout 把 DEF pin 形状写在 drawing datatype + 2（sky130 为 xx/22）上；
+        # pin 金属是真实版图的一部分，需要落回 drawing 层（xx/20），否则 DRC
+        # 看不到 pin 金属（宏 met3 pin 会报最小面积、顶层也连不上 pin）。
+        moved = 0
+        for layer in (67, 68, 69, 70, 71, 72):
+            source = layout.find_layer(layer, 22)
+            if source is None:
+                continue
+            target = layout.find_layer(layer, 20)
+            if target is None:
+                target = layout.layer(layer, 20)
+            boxes = [shape for shape in top.shapes(source)]
+            for shape in boxes:
+                top.shapes(target).insert(shape)
+                moved += 1
+            top.shapes(source).clear()
+        print(f"[gds] DEF pin 形状搬到 drawing 层：{moved} 个")
+    if args.fill_met3_holes:
+        met3 = layout.find_layer(70, 20)
+        if met3 is None:
+            met3 = layout.layer(70, 20)
+        filled = fill_met3_holes(layout, top, met3)
+        print(f"[gds] 填掉 met3 小孔：{filled} 个（< 0.2um²）")
     layout.write(args.output)
 
     # 以写出的文件为准建立 .lyp：DEF 读取器可能在内存里留下空的 pin/label 层，

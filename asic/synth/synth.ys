@@ -1,4 +1,4 @@
-# DigitalPhaseMeterTop 的 Yosys ASIC 综合脚本（sky130 HD）
+# DigitalPhaseMeterTop 的 Yosys ASIC 综合脚本（sky130 HD；PhaseMeter 可选 HS 硬宏）
 #
 # 入口：由 `dpm-asic-flow synth` 在仓库根目录调用
 #     yosys -l build/asic/synth/yosys.log -s asic/synth/synth.ys
@@ -9,14 +9,15 @@
 #   * 顶层固定为 DigitalPhaseMeterTop；
 #   * 按模块边界分域：read_slang 用 --best-effort-hierarchy 保留层次，keep_hierarchy
 #     只保留 PhaseMeter 模块边界，其余层次 flatten 掉，得到顶层 + PhaseMeter 两个
-#     模块；两者分别对应 50MHz 的 clock 域和 dspClock 域，ABC 各用各的 -D；
-#   * dspClock 的目标周期由 asic/synth/abc_targets.tcl 用 Yosys 内置 Tcl 从
-#     环境变量 DPM_DSP_FREQ_MHZ（默认 450MHz）读出并换算成 ps；
-#   * clockgate 用 -liberty 自动从 sky130 库里选 ICG（当前为
-#     sky130_fd_sc_hd__dlclkp_1），把同 clock / 同 enable 的 FF 组换成
-#     门控时钟 + 无 CE 的 FF；-min_net_size 2 让单 FF 的 enable 组（只有一个
-#     存储位的寄存器）走 D mux 而不是插一个只带 1 个 FF 的 ICG；
-#   * 常量在最后映射成 conb_1，避免 OpenROAD 里出现不可布线的 one_/zero_ 常量网；
+#     模块；
+#   * 默认整片映射到 sky130 HD；DPM_PHASEDET_MACRO=1（--phasedet-macro）时
+#     PhaseMeter 在映射前转成 blackbox，顶层其余逻辑只按 HD 映射，宏由
+#     asic/synth/synth_macro.ys 单独综合；映射细节（clockgate / dfflibmap /
+#     ABC / hilomap）在 map.tcl 里按模式执行；
+#   * dspClock 的目标周期由 abc_targets.tcl 用 Yosys 内置 Tcl 从环境变量
+#     DPM_DSP_FREQ_MHZ（默认 450MHz）读出并换算成 ps；
+#   * 最后仍然展平成单层网表（OpenROAD 直接消费，STA 也能看到 PhaseMeter 内部
+#     路径）；默认模式整片都是 HD 单元；
 #   * 网表可读性：展平时用 '_' 代替层次分隔符 '.'，再按被驱动的公共信号给单元
 #     命名；write_verilog 用 -attr2comment 保留 hdlname/src 注释。RTL 里本来
 #     没有名字的私有组合节点仍会得到 _NNNN_，这是 ABC/techmap 的中间节点。
@@ -45,34 +46,15 @@ select -assert-any PhaseMeter$*
 # 不加 -flatten：PhaseMeter 的边界要留到 ABC 之后。
 synth -top DigitalPhaseMeterTop -noabc
 
-# synth 之后当前选择只剩顶层；恢复全选，下面的 pass 要作用到两个模块。
+# synth 之后当前选择只剩顶层；恢复全选，opt_dff 要作用到两个模块。
 select -clear
 
-# 先把 mux 反馈提取成带 CE 的 FF，clockgate 才能按 enable 分组合并
+# 先把 mux 反馈提取成带 CE 的 FF，clockgate 才能按 enable 分组合并。
 opt_dff
 
-# 自动时钟门控（ASIC 低功耗）：ICG 类型从 liberty 的
-# clock_gating_integrated_cell 属性中选择，不需要手写 -pos/端口名。
-# -min_net_size 2：`controlRegs.irqEnable` 这种只有 1 个存储位的 enable 组
-# 不插 ICG（单 FF 的 ICG + DFrtp 面积大于 D mux + DFrtp，门控收益也可忽略），
-# 由后面的 dfflibmap/dfflegalize 把 CE 折进 D 路径。
-# 工艺角固定用 ss_100C_1v60（慢 corner，最紧时序），由 `dpm-asic-flow synth` 调
-# `dpm-prepare-pdk --corner ss_100C_1v60` 生成对应的 _synth.lib。
-clockgate -liberty build/asic/sky130_fd_sc_hd__ss_100C_1v60_synth.lib -min_net_size 2
-
-# 时序单元映射（异步复位/置位 + 扫描型 DFF）
-dfflibmap -liberty build/asic/sky130_fd_sc_hd__ss_100C_1v60_synth.lib
-
-# abc 需要知道库单元的端口方向；把 liberty 作为黑盒模块读入。黑盒模块不会
-# 出现在最终 write_verilog 网表里，也不影响 OpenROAD。
-read_liberty -lib build/asic/sky130_fd_sc_hd__ss_100C_1v60_synth.lib
-
-# 分模块跑 ABC。Yosys 的 abc 只有一个全局 -D：整片都按 dspClock 的周期映射会
-# 把 50MHz 的 clock 域也收紧；整片都按 clock 的周期映射又会放松测量通路。
-# 这里对顶层（clock）和 PhaseMeter（dspClock）分别指定 -D。目标周期由
-# abc_targets.tcl 通过 Yosys 内置 Tcl 直接读 DPM_DSP_FREQ_MHZ，与 OpenROAD SDC
-# 使用同一个 dspClock 周期。
-tcl asic/synth/abc_targets.tcl
+# 库映射：clockgate / dfflibmap / ABC / hilomap。默认整片 HD；硬宏模式把
+# PhaseMeter 当 blackbox 后映射顶层。细节见 map.tcl。
+tcl asic/synth/map.tcl
 
 # ABC 之后恢复全选，后面的 opt/flatten 要处理整片设计。
 select -clear
@@ -87,8 +69,7 @@ opt_clean
 setattr -mod -unset keep_hierarchy PhaseMeter$*
 flatten -noscopeinfo -separator _
 
-# 常量接到 conb_1（HI/LO 两个输出），供 OpenROAD repair_tie_fanout 拆分扇出
-hilomap -singleton -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO
+# 展平后清理因模块边界消失产生的空连接（常量在展平前已按模块映射好）
 opt_clean
 
 # 网表可读性：驱动公共信号/端口的单元按被驱动信号命名（例如
@@ -97,10 +78,8 @@ opt_clean
 rename -wire
 rename -unescape
 
-# 自检：确认时钟门控确实发生、且没有残留的内部 FF/组合单元
-select -assert-any t:sky130_fd_sc_hd__dlclkp_1
-select -assert-none t:$dff t:$dffe t:$adff t:$adffe t:$aldff t:$sdff
-select -assert-none t:$_*
+# 自检：确认只使用 HD 库、时钟门控确实发生、没有残留内部单元
+tcl asic/synth/check_libs.tcl
 
 # -attr2comment 把 hdlname/src 等属性写成注释：展平后的公共信号可据此直接定位回
 # build/chisel/DigitalPhaseMeterTopA/ 下对应的 SV 文件和行号。-renameprefix u 给

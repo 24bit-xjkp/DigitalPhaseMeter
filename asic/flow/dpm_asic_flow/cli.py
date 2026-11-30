@@ -1,4 +1,4 @@
-"""`dpm-asic-flow` 命令行入口：DigitalPhaseMeterTop 的 Yosys + OpenROAD ASIC 流程（sky130 HD）。
+"""`dpm-asic-flow` 命令行入口：DigitalPhaseMeterTop 的 Yosys + OpenROAD ASIC 流程（sky130 HD + HS）。
 
 用法::
 
@@ -7,9 +7,14 @@
     uv run dpm-asic-flow floorplan       # 从综合网表开始，floorplan + 左右两边 IO + tapcell + PDN
     uv run dpm-asic-flow place
     uv run dpm-asic-flow cts
-    uv run dpm-asic-flow route-opt       # 全局布线 + GRT 寄生修复 + 预布线天线修复（04_route_opt.odb）
-    uv run dpm-asic-flow route           # 详细布线 + 填充，输出 final.def / final.odb / final.v
+    uv run dpm-asic-flow route-opt       # 全局布线 + GRT 寄生修复 + 预布线天线修复
+    uv run dpm-asic-flow route           # 详细布线 + antenna 后 hold 修复 + 填充 + 最终报告
     uv run dpm-asic-flow gds             # 从 final.def 导出 GDS（需要 KLayout Python 模块）
+
+``--phasedet-macro`` 是 675MHz 的默认流程，把 PhaseMeter 做成 sky130 HS 硬宏：PhaseMeter 先用
+``./mill emit PhaseMeterA`` + ``asic/synth/synth_macro.ys`` 单独综合，再在
+``asic/openroad/macro/`` 里按 HS 的 unit site/轨道完成 floorplan、CTS、布线与 DRC；
+顶层 HD 网表把 PhaseMeter 当 blackbox，只读宏的 LEF 抽象与接口 Liberty 模型。
 
 工艺库、利用率、布局密度、SDC 与 PnR 调优项见 ``uv run dpm-asic-flow --help``；
 默认值由 :class:`argparse.ArgumentDefaultsHelpFormatter` 打印。开关项统一用
@@ -18,7 +23,8 @@
 所有选项都会转成 ``DPM_*`` 环境变量，单独跑某个 Tcl 阶段时也可以直接 export。
 优先级：显式命令行参数 > 环境变量 > 内置默认值。
 
-dspClock 的目标频率由环境变量 ``DPM_DSP_FREQ_MHZ`` 决定（单位 MHz，默认 450）。
+dspClock 的目标频率由环境变量 ``DPM_DSP_FREQ_MHZ`` 决定（单位 MHz，纯 HD 默认 450，
+``--phasedet-macro`` 混合流程默认 675）。
 `synth` 把规范化后的值导出给 Yosys 内置 Tcl（``asic/synth/abc_targets.tcl``），
 由 Tcl 读环境变量、算出整数 ps 目标并执行分模块 abc；OpenROAD 的
 ``asic/synth/dpm_asic.sdc`` 也读同一个变量，两边用同一套取整规则。
@@ -26,10 +32,20 @@ dspClock 的目标频率由环境变量 ``DPM_DSP_FREQ_MHZ`` 决定（单位 MHz
 
     DPM_DSP_FREQ_MHZ=300 uv run dpm-asic-flow all
 
+不带开关时 PhaseMeter 与全片一样映射到 sky130 HD（450MHz 交付路径）；
+``--phasedet-macro`` 是 675MHz 的默认流程：PhaseMeter 单独做成 HS 硬宏、顶层保持
+HD（见 ``asic/README.md``）。该流程未显式设置时默认 ``DPM_DSP_FREQ_MHZ=675``、
+``DPM_CLOCK_UNCERTAINTY=0.25``，宏利用率 60%、顶层 core 190um（die 194um）。
+
 450MHz 收敛所用的 PnR 调优默认开启：布局阶段 2 次 anneal resynth、virtual CTS
-（skew 上限 0.05）、GRT critical nets 20%、``repair_timing -setup_margin 1.0``
-与 gate cloning，resynth 搜索 200 次。需要回到未调优配置时，用对应的 ``--no-*``
+（skew 上限 0.05）、GRT critical nets 20%、``repair_timing -setup_margin 1.0
+-hold_margin 0.05`` 与 gate cloning，resynth 搜索 200 次；混合流程的宏 block 也
+复用同一组布局 resynth 参数。需要回到未调优配置时，用对应的 ``--no-*``
 或零值逐项关闭（例如 ``--no-virtual-cts --place-resynth-iters 0``）。
+
+宏 block 另有三个独立旋钮（``--macro-utilization`` / ``--macro-density`` /
+``--macro-abc-target-scale``）：宏单独综合、单独布局，它的利用率与 ABC 目标
+和整片流程无关。具体调优结论见 ``asic/README.md`` 的“PnR 调优开关与 PPA 扫描”。
 
 本入口只负责按阶段调用现有工具，不重新实现综合/布局算法；每个阶段的日志写到
 ``build/asic/`` 下，便于和 OpenROAD 的数据库一起检查。
@@ -41,6 +57,7 @@ import argparse
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,7 +67,14 @@ from .paths import CORNERS, DEFAULT_PDK, STAGES, RepoPaths, find_repo_root
 from .prepare_pdk import prepare_many
 
 # dspClock 的默认目标频率（MHz）；可用环境变量 DPM_DSP_FREQ_MHZ 覆盖。
+# 纯 HD 默认 450MHz；--phasedet-macro（混合流程）默认 675MHz / 0.25ns。
 DEFAULT_DSP_FREQ_MHZ = 450.0
+DEFAULT_MACRO_DSP_FREQ_MHZ = 675.0
+DEFAULT_MACRO_CLOCK_UNCERTAINTY_NS = 0.25
+
+# 硬宏模式（--phasedet-macro）下 PhaseMeter 的模块名，同时也是 macro LEF、
+# Liberty cell 与顶层 blackbox 实例的 master 名。
+PHASE_METER_MACRO = "PhaseMeter"
 
 RESYNTH_MODES = ("plain", "anneal", "genetic")
 
@@ -185,9 +209,112 @@ def write_synth_filelist(paths: RepoPaths) -> Path:
     return path
 
 
+def macro_mode() -> bool:
+    """当前进程是否处于 PhaseMeter 硬宏模式（由 `--phasedet-macro` 导出）。"""
+    return os.environ.get("DPM_PHASEDET_MACRO", "").strip() == "1"
+
+
+def write_macro_filelist(paths: RepoPaths) -> Path:
+    """把 PhaseMeterA 的 Chisel filelist 过滤成 ``build/asic/synth/filelist_macro.f``。
+
+    与顶层 filelist 一样去掉 ``verification/`` 断言，路径相对 filelist 所在目录。
+    """
+    top_dir = paths.phase_meter_rtl_dir
+    filelist = top_dir / "filelist.f"
+    if not filelist.is_file():
+        raise SystemExit(f"找不到 {filelist}")
+    lines: list[str] = []
+    for line in filelist.read_text(encoding="utf-8").splitlines():
+        name = line.strip()
+        if not name or name.startswith("verification/"):
+            continue
+        relative = os.path.relpath(top_dir / name, paths.synth_dir)
+        lines.append(Path(relative).as_posix())
+    path = paths.synth_dir / "filelist_macro.f"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def run_macro_synth(paths: RepoPaths) -> None:
+    """综合 PhaseMeter 硬宏（HS 库），输出 build/asic/macro/phase_meter_synth.v。"""
+    log("Yosys 综合 PhaseMeter 硬宏（sky130 HS）")
+    stream(
+        [
+            "yosys",
+            "-l",
+            str(paths.macro_dir / "yosys_macro.log"),
+            "-s",
+            str(paths.synth_script_dir / "synth_macro.ys"),
+        ],
+        paths.root,
+    )
+    need_file(paths.macro_dir / "phase_meter_synth.v")
+
+
+def rewrite_macro_instance(netlist: Path) -> None:
+    """把顶层网表里 PhaseMeter 的保留层次模块名改写成 ``PhaseMeter``。
+
+    ``read_slang --best-effort-hierarchy`` 会把 PhaseMeter 模块命名成
+    ``PhaseMeter$DigitalPhaseMeterTop.controller.phaseMeter``，``blackbox`` 之后
+    实例仍然引用这个长名字；OpenROAD 需要它和 macro LEF 的 MACRO 名一致。
+    """
+    text = netlist.read_text(encoding="utf-8")
+    pattern = re.compile(r"\\" + re.escape(PHASE_METER_MACRO) + r"\$[^\s]+")
+    updated, count = pattern.subn(PHASE_METER_MACRO, text)
+    assert count == 1, f"顶层网表里应当恰好有一个 {PHASE_METER_MACRO} blackbox 实例，实际替换 {count} 处"
+    netlist.write_text(updated, encoding="utf-8")
+
+
+def build_macro(paths: RepoPaths, pdk: Path) -> None:
+    """构建 PhaseMeter 硬宏：floorplan、布局、CTS、全局布线、详细布线、最终报告。"""
+    need_file(paths.macro_dir / "phase_meter_synth.v")
+    log("构建 PhaseMeter 硬宏（HS：floorplan / 布局 / CTS / 全局布线 / 详细布线 / 最终报告）")
+    for script in ("01_floorplan.tcl", "02_place.tcl", "03_cts.tcl", "04_grt.tcl", "05_drt.tcl", "06_report.tcl"):
+        stream(
+            ["openroad", "-no_init", "-exit", str(paths.openroad_script_dir / "macro" / script)],
+            paths.root,
+            paths.macro_dir / f"{Path(script).stem}.log",
+        )
+    for name in ("phase_meter_macro.def", "phase_meter_macro.lef", "phase_meter_macro.lib", "phase_meter_macro.v"):
+        need_file(paths.macro_dir / name)
+    export_macro_gds(paths, pdk)
+
+
+def export_macro_gds(paths: RepoPaths, pdk: Path) -> None:
+    """用 KLayout 把宏的 DEF + HS 单元 GDS 合并成 phase_meter_macro.gds。"""
+    if importlib.util.find_spec("klayout") is None:
+        print("==> 跳过宏 GDS：当前 Python 没有 KLayout 的 klayout 包", flush=True)
+        return
+    log("KLayout：宏 DEF + HS 单元 GDS -> phase_meter_macro.gds")
+    stream(
+        [
+            sys.executable,
+            str(paths.openroad_script_dir / "07_gds.py"),
+            "--def",
+            str(paths.macro_dir / "phase_meter_macro.def"),
+            "--output",
+            str(paths.macro_dir / "phase_meter_macro.gds"),
+            "--tech-lef",
+            str(pdk / "libraries" / "sky130_fd_sc_hs" / "latest" / "tech" / "sky130_fd_sc_hs.tlef"),
+            "--cells-lef",
+            str(paths.build_dir / "sky130_fd_sc_hs_cells.lef"),
+            "--cells-dir",
+            str(pdk / "libraries" / "sky130_fd_sc_hs" / "latest" / "cells"),
+            # pin 金属是版图的一部分（不写会让宏 met3 pin 只剩走线残端，DRC 报
+            # 最小面积）；小孔是 pin 与 pin-access 走线围出的，用同层金属填实。
+            "--def-pins",
+            "--fill-met3-holes",
+        ],
+        paths.root,
+    )
+
+
 def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
     log("生成 SystemVerilog（./mill emit DigitalPhaseMeterTopA）")
     stream([str(paths.root / "mill"), "emit", "DigitalPhaseMeterTopA"], paths.root)
+    if macro_mode():
+        log("生成 PhaseMeter 宏的 SystemVerilog（./mill emit PhaseMeterA）")
+        stream([str(paths.root / "mill"), "emit", "PhaseMeterA"], paths.root)
 
     # Yosys 用 ss 做时序感知综合；OpenROAD 需要 ss/tt/ff 三个 corner 做 MCMM。
     log(f"准备 PDK 派生文件（{' / '.join(CORNERS)}）")
@@ -197,6 +324,9 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
     # verification/ 下的 assert 不参与综合。filelist 写成相对路径，synth.ys 用
     # read_slang -F 按 filelist.f 所在目录解析。
     write_synth_filelist(paths)
+    if macro_mode():
+        write_macro_filelist(paths)
+        run_macro_synth(paths)
 
     # dspClock 频率来自 DPM_DSP_FREQ_MHZ；abc_targets.tcl 在 Yosys 里读同一个
     # 环境变量并算出 ABC 的整数 ps 目标，与 OpenROAD SDC 使用同一套规则。
@@ -205,7 +335,11 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
     # 在 ABC 前把它先映射成库单元，避免 dretime 把分段流水线拆平。默认仍走交付基线。
     retime = os.environ.get("DPM_RETIME") == "1"
     synth_script = "synth_retime.ys" if retime else "synth.ys"
-    log(f"Yosys 综合（read_slang + clockgate + 分模块 ABC；retime {'on' if retime else 'off'}；" f"dspClock {freq_mhz:g}MHz）")
+    log(
+        "Yosys 综合（read_slang + clockgate + 分模块 ABC；"
+        + ("PhaseMeter 用 HS 硬宏（顶层 HD，blackbox）；" if macro_mode() else "整片 sky130 HD；")
+        + f"retime {'on' if retime else 'off'}；dspClock {freq_mhz:g}MHz）"
+    )
     stream(
         [
             "yosys",
@@ -216,11 +350,18 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
         ],
         paths.root,
     )
+    if macro_mode():
+        rewrite_macro_instance(paths.synth_dir / "dpm_asic_synth.v")
 
 
-def run_floorplan(paths: RepoPaths) -> None:
+def run_floorplan(paths: RepoPaths, pdk: Path) -> None:
     need_file(paths.synth_dir / "dpm_asic_synth.v")
-    log(f"OpenROAD floorplan（利用率 60%，IO 沿 {os.environ.get('DPM_IO_SIDES', 'left right')} 摆放）")
+    if macro_mode():
+        build_macro(paths, pdk)
+    log(
+        f"OpenROAD floorplan（利用率 {os.environ.get('DPM_UTILIZATION', '60')}%，"
+        f"IO 沿 {os.environ.get('DPM_IO_SIDES', 'left right')} 摆放）"
+    )
     openroad(paths, "01_floorplan.tcl", paths.openroad_dir / "01_floorplan.log")
     stream(
         [
@@ -247,13 +388,15 @@ def run_cts(paths: RepoPaths) -> None:
 def run_route_opt(paths: RepoPaths) -> None:
     need_file(paths.openroad_dir / "03_cts.odb")
     log("OpenROAD 全局布线 + GRT 寄生修复 + 预布线天线修复")
-    openroad(paths, "04_route_opt.tcl", paths.openroad_dir / "04_route_opt.log")
+    openroad(paths, "04_grt.tcl", paths.openroad_dir / "04_grt.log")
 
 
 def run_route(paths: RepoPaths) -> None:
-    need_file(paths.openroad_dir / "04_route_opt.odb")
-    log("OpenROAD 详细布线（输出 final.def / final.odb / final.v）")
-    openroad(paths, "05_route.tcl", paths.openroad_dir / "05_route.log")
+    need_file(paths.openroad_dir / "04_grt.odb")
+    log("OpenROAD 详细布线（antenna 后 hold 修复 + DRT + 填充）")
+    openroad(paths, "05_drt.tcl", paths.openroad_dir / "05_drt.log")
+    log("OpenROAD 最终 MCMM/功耗/DRC 报告（fresh DB）")
+    openroad(paths, "06_report.tcl", paths.openroad_dir / "06_report.log")
     need_file(paths.final_netlist)
     stream(
         [
@@ -271,42 +414,87 @@ def run_gds(paths: RepoPaths, pdk: Path) -> None:
         print("==> 跳过 GDS：当前 Python 没有 KLayout 的 klayout 包", flush=True)
         return
 
-    log("KLayout：DEF + PDK 单元 GDS -> dpm_asic.gds")
+    macro = macro_mode()
+    log("KLayout：DEF + PDK 单元 GDS（HD" + (" + PhaseMeter 宏" if macro else "") + "）-> dpm_asic.gds")
     # 这里故意用 PDK 里的真实技术 LEF 路径：KLayout 的 LEF/DEF 读取器对指向
     # 技术 LEF 的符号链接解析有偏差，会把 via 定义当成未知名字。
-    stream(
-        [
-            sys.executable,
-            str(paths.openroad_script_dir / "06_gds.py"),
-            "--def",
-            str(paths.openroad_dir / "final.def"),
-            "--output",
-            str(paths.openroad_dir / "dpm_asic.gds"),
-            "--tech-lef",
-            str(pdk / "libraries" / "sky130_fd_sc_hd" / "latest" / "tech" / "sky130_fd_sc_hd.tlef"),
-            "--cells-lef",
-            str(paths.build_dir / "sky130_fd_sc_hd_cells.lef"),
-            "--cells-dir",
-            str(pdk / "libraries" / "sky130_fd_sc_hd" / "latest" / "cells"),
-        ],
-        paths.root,
-    )
+    command = [
+        sys.executable,
+        str(paths.openroad_script_dir / "07_gds.py"),
+        "--def",
+        str(paths.openroad_dir / "final.def"),
+        "--output",
+        str(paths.openroad_dir / "dpm_asic.gds"),
+        "--tech-lef",
+        str(pdk / "libraries" / "sky130_fd_sc_hd" / "latest" / "tech" / "sky130_fd_sc_hd.tlef"),
+        "--cells-lef",
+        str(paths.build_dir / "sky130_fd_sc_hd_cells.lef"),
+        "--cells-dir",
+        str(pdk / "libraries" / "sky130_fd_sc_hd" / "latest" / "cells"),
+        "--def-pins",
+        "--fill-met3-holes",
+    ]
+    if macro:
+        # 顶层 GDS 需要宏的 LEF 抽象与独立生成的宏 GDS；不读 HS 标准单元库。
+        command += [
+            "--macro-lef",
+            str(paths.macro_dir / "phase_meter_macro.lef"),
+            "--macro-gds",
+            str(paths.macro_dir / "phase_meter_macro.gds"),
+        ]
+    stream(command, paths.root)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dpm-asic-flow",
-        description="DigitalPhaseMeterTop 的 Yosys + OpenROAD ASIC 流程（sky130 HD）",
+        description="DigitalPhaseMeterTop 的 Yosys + OpenROAD ASIC 流程（sky130 HD + HS）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("stage", nargs="?", default="all", choices=STAGES, help="要运行的阶段")
     parser.add_argument("--repo-root", type=Path, help="仓库根目录；省略时从当前目录或包位置向上查找")
     parser.add_argument("--pdk", type=Path, default=_env_path("DPM_PDK", DEFAULT_PDK), help="skywater-pdk 根目录")
-    parser.add_argument("--utilization", type=int, default=_env_int("DPM_UTILIZATION", 60), help="floorplan 利用率百分比")
+    parser.add_argument("--utilization", type=int, default=_env_int("DPM_UTILIZATION", 60), help="纯 HD floorplan 利用率百分比")
+    parser.add_argument(
+        "--macro-core-utilization",
+        type=int,
+        metavar="P",
+        default=_env_int("DPM_MACRO_TOP_UTILIZATION", 76),
+        help="硬宏模式顶层 floorplan 利用率百分比（纯 HD 仍用 --utilization）",
+    )
     parser.add_argument(
         "--place-density", type=float, default=_env_float("DPM_PLACE_DENSITY", 0.60), help="global_placement -density（0..1）"
     )
+    parser.add_argument(
+        "--macro-utilization",
+        type=int,
+        metavar="P",
+        default=_env_int("DPM_MACRO_UTILIZATION", 60),
+        help="PhaseMeter 硬宏 floorplan 利用率百分比（宏 block 自己的 footprint）",
+    )
+    parser.add_argument(
+        "--macro-density",
+        type=float,
+        default=_env_float("DPM_MACRO_DENSITY", 0.58),
+        help="硬宏 global_placement -density（0..1）",
+    )
+    parser.add_argument(
+        "--macro-abc-target-scale",
+        type=float,
+        metavar="F",
+        default=_env_float("DPM_MACRO_ABC_TARGET_SCALE", 1.7),
+        help="硬宏 ABC -D 相对 dspClock 周期的倍数（宏在 ABC 前已 dfflibmap，-D 只约束 PI→PO）",
+    )
     parser.add_argument("--sdc", type=Path, default=_env_path("DPM_SDC", "asic/synth/dpm_asic.sdc"), help="OpenROAD 时序约束文件")
+    parser.add_argument(
+        "--phasedet-macro",
+        action=argparse.BooleanOptionalAction,
+        default=_env_bool("DPM_PHASEDET_MACRO", False),
+        help=(
+            "675MHz 默认流程：把 PhaseMeter 做成 sky130 HS 硬宏（独立 floorplan/CTS/布线，导出 LEF+Liberty），"
+            "顶层保持 HD 并把 PhaseMeter 当 blackbox 例化"
+        ),
+    )
     parser.add_argument(
         "--retime",
         action=argparse.BooleanOptionalAction,
@@ -360,6 +548,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NS",
         default=_env_float("DPM_REPAIR_SETUP_MARGIN", 1.0),
         help="repair_timing -setup_margin（ns）",
+    )
+    parser.add_argument(
+        "--repair-hold-margin",
+        type=float,
+        metavar="NS",
+        default=_env_float("DPM_REPAIR_HOLD_MARGIN", 0.05),
+        help="repair_timing -hold_margin（ns）",
     )
     parser.add_argument(
         "--gate-cloning",
@@ -444,6 +639,7 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     assert 0 <= skew_fraction <= 1, f"--virtual-cts-max-skew-fraction 必须在 0..1，收到 {skew_fraction}"
     assert 0 <= args.grt_critical_nets <= 100, f"--grt-critical-nets 必须在 0..100，收到 {args.grt_critical_nets}"
     assert args.repair_setup_margin >= 0, f"--repair-setup-margin 必须 >= 0，收到 {args.repair_setup_margin}"
+    assert args.repair_hold_margin >= 0, f"--repair-hold-margin 必须 >= 0，收到 {args.repair_hold_margin}"
     assert args.place_resynth_iters >= 0, f"--place-resynth-iters 必须 >= 0，收到 {args.place_resynth_iters}"
     mode = args.place_resynth_mode
     assert mode in RESYNTH_MODES, f"--place-resynth-mode 必须是 {'/'.join(RESYNTH_MODES)}，收到 {mode!r}"
@@ -453,12 +649,22 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     assert args.resynth_population_size >= 1, f"--resynth-population-size 必须 >= 1，收到 {args.resynth_population_size}"
     assert args.resynth_temp is None or args.resynth_temp > 0, f"--resynth-temp 必须 > 0，收到 {args.resynth_temp}"
     assert args.threads >= 0, f"--threads 必须 >= 0，收到 {args.threads}"
+    assert not (args.retime and args.phasedet_macro), "--retime 的 synth_retime.ys 只支持纯 HD 映射，不能与 --phasedet-macro 同时使用"
 
     os.environ["DPM_UTILIZATION"] = str(args.utilization)
+    assert 0 < args.macro_core_utilization < 100, f"--macro-core-utilization 必须在 (0,100)，收到 {args.macro_core_utilization}"
+    os.environ["DPM_MACRO_TOP_UTILIZATION"] = str(args.macro_core_utilization)
+    assert 0 < args.macro_utilization < 100, f"--macro-utilization 必须在 (0,100)，收到 {args.macro_utilization}"
+    os.environ["DPM_MACRO_UTILIZATION"] = str(args.macro_utilization)
+    assert 0.0 < args.macro_density <= 1.0, f"--macro-density 必须在 (0,1]，收到 {args.macro_density}"
+    os.environ["DPM_MACRO_DENSITY"] = str(args.macro_density)
+    assert args.macro_abc_target_scale > 0.0, f"--macro-abc-target-scale 必须 > 0，收到 {args.macro_abc_target_scale}"
+    os.environ["DPM_MACRO_ABC_TARGET_SCALE"] = str(args.macro_abc_target_scale)
     os.environ["DPM_PLACE_DENSITY"] = str(args.place_density)
     sdc = args.sdc.expanduser()
     sdc_root = paths.root if paths is not None else Path.cwd()
     os.environ["DPM_SDC"] = str((sdc if sdc.is_absolute() else sdc_root / sdc).resolve())
+    os.environ["DPM_PHASEDET_MACRO"] = "1" if args.phasedet_macro else "0"
     os.environ["DPM_RETIME"] = "1" if args.retime else "0"
     os.environ["DPM_TIMING_DRIVEN_PLACE"] = "1" if args.timing_driven_place else "0"
     os.environ["DPM_TIMING_DRIVEN_REPAIR"] = "1" if args.timing_driven_repair else "0"
@@ -467,6 +673,7 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     os.environ["DPM_GRT_CRITICAL_NETS"] = str(args.grt_critical_nets)
     os.environ["DPM_USEFUL_SKEW"] = "1" if args.useful_skew else "0"
     os.environ["DPM_REPAIR_SETUP_MARGIN"] = str(args.repair_setup_margin)
+    os.environ["DPM_REPAIR_HOLD_MARGIN"] = str(args.repair_hold_margin)
     os.environ["DPM_GATE_CLONING"] = "1" if args.gate_cloning else "0"
     os.environ["DPM_PLACE_RESYNTH_ITERS"] = str(args.place_resynth_iters)
     os.environ["DPM_PLACE_RESYNTH_MODE"] = mode
@@ -483,6 +690,15 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
         os.environ["DPM_THREADS"] = str(args.threads)
     else:
         os.environ.pop("DPM_THREADS", None)
+
+    # 混合流程（--phasedet-macro）的默认频点与 setup uncertainty。只补未显式
+    # 设置的值，用户 export 的环境变量仍然优先；纯 HD 继续用 450MHz / SDC 的
+    # 0.3ns 默认值。
+    if args.phasedet_macro:
+        if not _env_text("DPM_DSP_FREQ_MHZ", ""):
+            os.environ["DPM_DSP_FREQ_MHZ"] = f"{DEFAULT_MACRO_DSP_FREQ_MHZ:g}"
+        if not _env_text("DPM_CLOCK_UNCERTAINTY", ""):
+            os.environ["DPM_CLOCK_UNCERTAINTY"] = f"{DEFAULT_MACRO_CLOCK_UNCERTAINTY_NS:g}"
 
     # dspClock 频率：环境变量是唯一来源；把规范化后的值写回环境，OpenROAD
     # （SDC 读同一个变量）和 Yosys 生成的 ABC 目标因此始终一致。
@@ -507,11 +723,12 @@ def main(argv: list[str] | None = None) -> int:
 
     paths.synth_dir.mkdir(parents=True, exist_ok=True)
     paths.openroad_dir.mkdir(parents=True, exist_ok=True)
+    paths.macro_dir.mkdir(parents=True, exist_ok=True)
 
     if args.stage in ("all", "synth"):
         run_synth(paths, pdk, dsp_freq_mhz)
     if args.stage in ("all", "floorplan"):
-        run_floorplan(paths)
+        run_floorplan(paths, pdk)
     if args.stage in ("all", "place"):
         run_place(paths)
     if args.stage in ("all", "cts"):
@@ -531,6 +748,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  最终 DEF  : {paths.openroad_dir / 'final.def'}", flush=True)
     print(f"  最终 DB   : {paths.openroad_dir / 'final.odb'}", flush=True)
     print(f"  最终网表  : {paths.final_netlist}（门级，已去掉 filler/tapcell）", flush=True)
+    if macro_mode():
+        print(f"  宏 LEF    : {paths.macro_dir / 'phase_meter_macro.lef'}", flush=True)
+        print(f"  宏 Liberty: {paths.macro_dir / 'phase_meter_macro.lib'}", flush=True)
+        print(f"  宏 DEF    : {paths.macro_dir / 'phase_meter_macro.def'}", flush=True)
+        print(f"  宏 GDS    : {paths.macro_dir / 'phase_meter_macro.gds'}（如果 KLayout 可用）", flush=True)
     print(f"  最终 GDS  : {paths.openroad_dir / 'dpm_asic.gds'}（如果 KLayout 可用）", flush=True)
     print(f"  图层配置  : {paths.openroad_dir / 'dpm_asic.lyp'}（与 GDS 同时生成）", flush=True)
     return 0

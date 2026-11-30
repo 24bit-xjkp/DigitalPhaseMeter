@@ -4,7 +4,7 @@
 
 ## 项目概览
 
-基于 Chisel 的数字相位计：测量两路同频信号的相位差。测量通路在高速时钟域（DSP 域，当前 450MHz，由 PL 内 MMCM 从 50MHz 倍频得到），控制、闸门计数与 AXI4-Lite 接口在低速时钟域（50MHz）。PS↔PL 的数据交换走 AXI4-Lite 寄存器（GPIO 式，一次测量只有 4 个字，不用 BRAM），并用测量完成中断通知 PS。测量输入有两条通路：外部引脚（`extSig_sig1`/`extSig_sig2`，默认约束到 W18/W19）与片内信号源（裸 MMCM 时基，频率与相位差由 PS 写 MMCM 寄存器镜像设定），由 PL 内的寄存器在两者之间切换。RTL 的计数器位宽、平台实现与复位风格由 `src/Utils.scala` 的 `Config` 集中控制。平台由生成主类显式选择：`Emit<Name>` 默认 `Platform.FPGA`（同步复位，DSP 计数器用 DSP48E1 累加器），`Emit<Name>A` 用 `Config.asic`（异步复位，DSP 计数器为分段流水线），分别生成到 `build/chisel/<Name>/` 与 `build/chisel/<Name>A/`；没有平台宏或多顶层分支。Vivado、Verilator 与 xsim 消费 FPGA 产物，`asic/` 下的 Yosys + OpenROAD 流程消费 `DigitalPhaseMeterTopA`。
+基于 Chisel 的数字相位计：测量两路同频信号的相位差。测量通路在高速时钟域（DSP 域，当前 450MHz，由 PL 内 MMCM 从 50MHz 倍频得到），控制、闸门计数与 AXI4-Lite 接口在低速时钟域（50MHz）。PS↔PL 的数据交换走 AXI4-Lite 寄存器（GPIO 式，一次测量只有 4 个字，不用 BRAM），并用测量完成中断通知 PS。测量输入有两条通路：外部引脚（`extSig_sig1`/`extSig_sig2`，默认约束到 W18/W19）与片内信号源（裸 MMCM 时基，频率与相位差由 PS 写 MMCM 寄存器镜像设定），由 PL 内的寄存器在两者之间切换。RTL 的计数器位宽、平台实现与复位风格由 `src/Utils.scala` 的 `Config` 集中控制。平台由生成主类显式选择：`Emit<Name>` 默认 `Platform.FPGA`（同步复位，DSP 计数器用 DSP48E1 累加器），`Emit<Name>A` 用 `Config.asic`（异步复位，DSP 计数器为分段流水线），分别生成到 `build/chisel/<Name>/` 与 `build/chisel/<Name>A/`；没有平台宏或多顶层分支。Vivado、Verilator 与 xsim 消费 FPGA 产物，`asic/` 下的 Yosys + OpenROAD 流程消费 `DigitalPhaseMeterTopA`；ASIC 有两条交付路径：450MHz 整片 sky130 HD（默认），以及 675MHz 的 `--phasedet-macro` 混合流程（PhaseMeter 单独做 HS hard macro、顶层 HD；宏利用率 60%、顶层 core 190um / die 194um 为默认，两个 block 的 OpenROAD（DRT）DRC 都收敛到 0，宏 ss setup +0.115ns；GDS 级独立 DRC/LVS/IR/EM 分析（当前 DRC/LVS 均为 0）与工具入口 `uv run dpm-asic-signoff` 见 `asic/README.md` 的「签核分析」；宏内部 dspClock 时序按 `DPM_DSP_FREQ_MHZ` 在宏内签核）。
 
 **工程已完成并通过实测验收（2026-10-19）**：PL 侧测量与控制 RTL、PS↔PL 互联、Vivado IP 与 block design、PS 侧裸机软件、PC 侧上位机均已实现，Verilator / xsim / 综合实现 / 上板验收均已跑通。当前工作以维护（缺陷修复、补充测试、文档更新）为主。
 
@@ -28,7 +28,7 @@
 ├── build/chisel/<Name>/                # 由 Chisel 生成的 SystemVerilog 与 filelist.f（FPGA 产物；ASIC 变体在 <Name>A/；构建产物，不入库）
 ├── build/vivado/                       # 打包出的 IP、BD 工程与综合实现产物（构建产物，不入库）
 ├── .agents/skills/                     # 项目级 skill（见下文"skill 优先"）
-├── asic/                               # Yosys + OpenROAD 的 sky130 HD ASIC 流程（uv workspace 成员 asic/flow，入口 dpm-asic-flow / dpm-prepare-pdk；read_slang、clockgate、FSM 重编码、ABC 分域时序映射、floorplan、CTS、布线、GDS）
+├── asic/                               # Yosys + OpenROAD 的 sky130 HD ASIC 流程（uv workspace 成员 asic/flow，入口 dpm-asic-flow / dpm-prepare-pdk；read_slang、clockgate、FSM 重编码、ABC 分域时序映射、floorplan、CTS、布线、GDS；675MHz 默认流程的 PhaseMeter HS 硬宏）
 └── xmake.lua                           # 顶层构建脚本
 ```
 
@@ -47,7 +47,8 @@
 | `uv run dpm-vivado-flow` | 增量打包 IP、创建/刷新 block design、综合实现与导出 XSA（`vivado/flow/`；Tcl 脚本是其执行层） |
 | `bash ps/build.sh`       | 交叉编译 PS 侧裸机程序，并构建宿主机验证台                                                    |
 | `uv run pytest`          | PC 侧 Python 测试（`host/tests`，pytest 原生写法）与 GUI 冒烟测试入口                         |
-| `uv run dpm-asic-flow`   | Yosys + OpenROAD 的 sky130 HD ASIC 实现（综合、floorplan、CTS、布线、可选 GDS；PDK 派生文件由 `uv run dpm-prepare-pdk` 准备；见 `asic/README.md`） |
+| `uv run dpm-asic-flow`   | Yosys + OpenROAD 的 sky130 HD ASIC 实现（综合、floorplan、CTS、布线、可选 GDS；`--phasedet-macro` 为 675MHz 默认的 PhaseMeter-HS 硬宏流程；PDK 派生文件由 `uv run dpm-prepare-pdk` 准备；见 `asic/README.md`） |
+| `uv run dpm-asic-signoff` | 对 ASIC 产物做 magic/KLayout layout DRC、magic+netgen 顶层 LVS、OpenROAD psm IR/EM（`--design hd450` 或 `--design macro675`；可用 `--run-dir` 分析保存下来的快照；见 `asic/README.md` 的「签核分析」） |
 
 - 本项目使用 clang 工具链。gcc 在编译带 C++20 模块的测试代码时会产生编译器内部错误（ICE）——该结论沿用 `verilator_utils` 系列项目的记录：不要用 gcc 配置、构建或做"可移植性验证"。
 - 各入口的具体命令、选项与已知陷阱写在对应 skill 中（见下表），本文件不重复。

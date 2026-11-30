@@ -8,7 +8,15 @@ from pathlib import Path
 
 import pytest
 from dpm_asic_flow import prepare_pdk
-from dpm_asic_flow.cli import apply_options, build_parser, main, read_dsp_freq_mhz, write_synth_filelist
+from dpm_asic_flow.cli import (
+    apply_options,
+    build_parser,
+    main,
+    read_dsp_freq_mhz,
+    rewrite_macro_instance,
+    write_macro_filelist,
+    write_synth_filelist,
+)
 from dpm_asic_flow.paths import CORNERS, RepoPaths, find_repo_root
 
 CORNER = "tt_025C_1v80"
@@ -17,9 +25,15 @@ CORNER = "tt_025C_1v80"
 FLOW_ENV_KEYS = (
     "DPM_PDK",
     "DPM_UTILIZATION",
+    "DPM_MACRO_TOP_UTILIZATION",
+    "DPM_MACRO_UTILIZATION",
+    "DPM_MACRO_DENSITY",
+    "DPM_MACRO_ABC_TARGET_SCALE",
     "DPM_PLACE_DENSITY",
     "DPM_SDC",
     "DPM_RETIME",
+    "DPM_PHASEDET_MACRO",
+    "DPM_GRT_ADJUSTMENT",
     "DPM_TIMING_DRIVEN_PLACE",
     "DPM_TIMING_DRIVEN_REPAIR",
     "DPM_VIRTUAL_CTS",
@@ -27,6 +41,7 @@ FLOW_ENV_KEYS = (
     "DPM_GRT_CRITICAL_NETS",
     "DPM_USEFUL_SKEW",
     "DPM_REPAIR_SETUP_MARGIN",
+    "DPM_REPAIR_HOLD_MARGIN",
     "DPM_GATE_CLONING",
     "DPM_PLACE_RESYNTH_ITERS",
     "DPM_PLACE_RESYNTH_MODE",
@@ -38,6 +53,7 @@ FLOW_ENV_KEYS = (
     "DPM_RESYNTH_POPULATION_SIZE",
     "DPM_THREADS",
     "DPM_DSP_FREQ_MHZ",
+    "DPM_CLOCK_UNCERTAINTY",
     "DPM_CORNER",
 )
 
@@ -57,7 +73,7 @@ def make_repo(tmp_path: Path) -> Path:
 
 
 def make_pdk(tmp_path: Path) -> Path:
-    """造一个够 prepare() 用的最小 sky130 HD 目录树。"""
+    """造一个够 prepare() 用的最小 sky130 HD + HS 目录树。"""
     pdk = tmp_path / "skywater-pdk"
     lib = pdk / "libraries" / "sky130_fd_sc_hd" / "latest"
     (lib / "tech").mkdir(parents=True)
@@ -98,6 +114,32 @@ def make_pdk(tmp_path: Path) -> Path:
         "    DIRECTION INOUT ;\n"
         "  END DIODE\n"
         f"END {prepare_pdk.DIODE}\n",
+        encoding="utf-8",
+    )
+
+    # HS 库：技术 LEF 只提供 SITE 定义，单元 LEF 用 unit site
+    hs = pdk / "libraries" / "sky130_fd_sc_hs" / "latest"
+    (hs / "tech").mkdir(parents=True)
+    (hs / "timing").mkdir()
+    hs_cells = hs / "cells"
+    hs_cells.mkdir()
+    (hs / "tech" / "sky130_fd_sc_hs.tlef").write_text(
+        "VERSION 5.7 ;\n" "SITE unit\n" "  SYMMETRY Y ;\n" "  CLASS CORE ;\n" "  SIZE 0.48 BY 3.33 ;\n" "END unit\n" "END LIBRARY\n",
+        encoding="utf-8",
+    )
+    for corner in CORNERS:
+        (hs / "timing" / f"sky130_fd_sc_hs__{corner}.lib").write_text(
+            "library (sky130_fd_sc_hs) {\n" '  cell ("sky130_fd_sc_hs__inv_1") {\n' "    pin (A) { }\n" "  }\n" "}\n",
+            encoding="utf-8",
+        )
+    (hs_cells / "inv_1").mkdir()
+    (hs_cells / "inv_1" / "inv_1.lef").write_text(
+        "MACRO sky130_fd_sc_hs__inv_1\n"
+        "  CLASS CORE ;\n"
+        "  SOURCE USER ;\n"
+        "  SITE unit ;\n"
+        "  SIZE 1.44 BY 3.33 ;\n"
+        "END sky130_fd_sc_hs__inv_1\n",
         encoding="utf-8",
     )
     return pdk
@@ -168,6 +210,17 @@ def test_prepare_builds_derived_files(tmp_path: Path) -> None:
     assert "ANTENNADIFFAREA  0.434700 ;" in merged
     assert merged.endswith("END LIBRARY\n")
 
+    # HS：单元 LEF + 从技术 LEF 摘出的 SITE 定义，单独一份 synth liberty
+    assert info.hs_removed_cells == 0
+    assert info.hs_merged_macros == 1
+    hs_merged = info.hs_cells_lef.read_text(encoding="utf-8")
+    assert "SITE unit" in hs_merged and "SIZE 0.48 BY 3.33 ;" in hs_merged
+    assert "sky130_fd_sc_hs__inv_1" in hs_merged
+    assert hs_merged.endswith("END LIBRARY\n")
+    assert info.hs_synth_lib.is_file()
+    assert "sky130_fd_sc_hs__inv_1" in info.hs_synth_lib.read_text(encoding="utf-8")
+    assert (build / f"sky130_fd_sc_hs__{CORNER}.lib").is_symlink()
+
 
 def test_prepare_many_prepares_each_corner_once(tmp_path: Path) -> None:
     pdk = make_pdk(tmp_path)
@@ -178,6 +231,7 @@ def test_prepare_many_prepares_each_corner_once(tmp_path: Path) -> None:
     assert [info.corner for info in infos] == [CORNERS[2], CORNERS[0]]
     for corner in (CORNERS[0], CORNERS[2]):
         assert (build / f"sky130_fd_sc_hd__{corner}.lib").is_symlink()
+        assert (build / f"sky130_fd_sc_hs__{corner}.lib").is_symlink()
 
 
 def test_prepare_reports_missing_pdk(tmp_path: Path) -> None:
@@ -195,8 +249,13 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.repo_root is None
     assert args.pdk == Path.home() / "skywater-pdk"
     assert args.utilization == 60
+    assert args.macro_core_utilization == 76
+    assert args.macro_utilization == 60
+    assert args.macro_density == 0.58
+    assert args.macro_abc_target_scale == 1.7
     assert args.place_density == 0.60
     assert args.sdc == Path("asic/synth/dpm_asic.sdc")
+    assert args.phasedet_macro is False
     assert args.retime is False
     assert args.timing_driven_place is False
     assert args.timing_driven_repair is False
@@ -205,6 +264,7 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.grt_critical_nets == 20
     assert args.useful_skew is False
     assert args.repair_setup_margin == 1.0
+    assert args.repair_hold_margin == 0.05
     assert args.gate_cloning is True
     assert args.place_resynth_iters == 2
     assert args.place_resynth_mode == "anneal"
@@ -221,6 +281,11 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.pdk == tmp_path
     assert args.utilization == 55
 
+    # 硬宏开关
+    assert parser.parse_args([]).phasedet_macro is False
+    assert parser.parse_args(["--phasedet-macro"]).phasedet_macro is True
+    assert parser.parse_args(["--no-phasedet-macro"]).phasedet_macro is False
+
     args = parser.parse_args(
         [
             "--retime",
@@ -234,6 +299,8 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
             "--useful-skew",
             "--repair-setup-margin",
             "0.1",
+            "--repair-hold-margin",
+            "0.02",
             "--gate-cloning",
             "--place-resynth-iters",
             "3",
@@ -263,6 +330,7 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.grt_critical_nets == 5
     assert args.useful_skew is True
     assert args.repair_setup_margin == 0.1
+    assert args.repair_hold_margin == 0.02
     assert args.gate_cloning is True
     assert args.place_resynth_iters == 3
     assert args.place_resynth_mode == "genetic"
@@ -285,6 +353,7 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
             "--no-gate-cloning",
         ]
     )
+    assert args.phasedet_macro is False
     assert args.retime is False
     assert args.timing_driven_place is False
     assert args.timing_driven_repair is False
@@ -298,7 +367,6 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
         parser.parse_args(["unknown-stage"])
     with pytest.raises(SystemExit):
         parser.parse_args(["--place-resynth-mode", "unknown"])
-
     assert CORNERS == ("ss_100C_1v60", "tt_025C_1v80", "ff_100C_1v95")
 
 
@@ -339,14 +407,20 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert os.environ["DPM_PDK"] == str(pdk)
     assert os.environ["DPM_DSP_FREQ_MHZ"] == "450"
     assert os.environ["DPM_UTILIZATION"] == "60"
+    assert os.environ["DPM_MACRO_TOP_UTILIZATION"] == "76"
+    assert os.environ["DPM_MACRO_UTILIZATION"] == "60"
+    assert os.environ["DPM_MACRO_DENSITY"] == "0.58"
+    assert os.environ["DPM_MACRO_ABC_TARGET_SCALE"] == "1.7"
     assert os.environ["DPM_PLACE_DENSITY"] == "0.6"
     assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic.sdc").resolve())
+    assert os.environ["DPM_PHASEDET_MACRO"] == "0"
     assert os.environ["DPM_RETIME"] == "0"
     assert os.environ["DPM_PLACE_RESYNTH_ITERS"] == "2"
     assert os.environ["DPM_VIRTUAL_CTS"] == "1"
     assert os.environ["DPM_VIRTUAL_CTS_MAX_SKEW"] == "0.05"
     assert os.environ["DPM_GRT_CRITICAL_NETS"] == "20"
     assert os.environ["DPM_REPAIR_SETUP_MARGIN"] == "1.0"
+    assert os.environ["DPM_REPAIR_HOLD_MARGIN"] == "0.05"
     assert os.environ["DPM_GATE_CLONING"] == "1"
     assert os.environ["DPM_RESYNTH_ITERS"] == "200"
     assert os.environ["DPM_RESYNTH_REVERT_AFTER"] == "50"
@@ -354,6 +428,22 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert os.environ["DPM_TIMING_DRIVEN_PLACE"] == "1"
     assert "DPM_THREADS" not in os.environ
     assert "DPM_RESYNTH_TEMP" not in os.environ
+
+
+def test_apply_options_macro_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    clear_flow_env(monkeypatch)
+    pdk, freq = apply_options(build_parser().parse_args(["--phasedet-macro"]), RepoPaths(tmp_path))
+
+    assert pdk == (Path.home() / "skywater-pdk").resolve()
+    assert freq == 675.0
+    assert os.environ["DPM_DSP_FREQ_MHZ"] == "675"
+    assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.25"
+
+    monkeypatch.setenv("DPM_DSP_FREQ_MHZ", "600")
+    monkeypatch.setenv("DPM_CLOCK_UNCERTAINTY", "0.4")
+    _, freq = apply_options(build_parser().parse_args(["--phasedet-macro"]), RepoPaths(tmp_path))
+    assert freq == 600.0
+    assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.4"
 
 
 def test_apply_options_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -380,6 +470,20 @@ def test_apply_options_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     apply_options(build_parser().parse_args(["--repair-setup-margin", "0.2"]), paths)
     assert os.environ["DPM_REPAIR_SETUP_MARGIN"] == "0.2"
 
+    monkeypatch.setenv("DPM_REPAIR_HOLD_MARGIN", "0.2")
+    apply_options(build_parser().parse_args(["--repair-hold-margin", "0.03"]), paths)
+    assert os.environ["DPM_REPAIR_HOLD_MARGIN"] == "0.03"
+
+    apply_options(build_parser().parse_args(["--phasedet-macro"]), paths)
+    assert os.environ["DPM_PHASEDET_MACRO"] == "1"
+    monkeypatch.setenv("DPM_PHASEDET_MACRO", "0")
+    apply_options(build_parser().parse_args([]), paths)
+    assert os.environ["DPM_PHASEDET_MACRO"] == "0"
+
+    # 硬宏固定 HS 宏 + HD 顶层，不能再和 --retime 组合
+    with pytest.raises(AssertionError, match="phasedet-macro"):
+        apply_options(build_parser().parse_args(["--phasedet-macro", "--retime"]), paths)
+
 
 def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     clear_flow_env(monkeypatch)
@@ -388,6 +492,7 @@ def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, t
         ["--virtual-cts-max-skew-fraction", "2"],
         ["--grt-critical-nets", "101"],
         ["--repair-setup-margin", "-1"],
+        ["--repair-hold-margin", "-1"],
         ["--place-resynth-iters", "-1"],
         ["--resynth-iters", "0"],
         ["--resynth-initial-ops", "0"],
@@ -395,9 +500,58 @@ def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, t
         ["--resynth-population-size", "0"],
         ["--resynth-temp", "0"],
         ["--threads", "-1"],
+        ["--macro-core-utilization", "0"],
+        ["--macro-core-utilization", "100"],
     ):
         with pytest.raises(AssertionError):
             apply_options(build_parser().parse_args(argv), paths)
+
+
+def test_repo_paths_macro_layout(tmp_path: Path) -> None:
+    paths = RepoPaths(tmp_path)
+    assert paths.macro_dir == tmp_path / "build" / "asic" / "macro"
+    assert paths.phase_meter_rtl_dir == tmp_path / "build" / "chisel" / "PhaseMeterA"
+
+
+def test_write_macro_filelist_filters_verification(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    paths = RepoPaths(root)
+    rtl = paths.phase_meter_rtl_dir
+    rtl.mkdir(parents=True)
+    (rtl / "filelist.f").write_text(
+        "PhaseMeter.sv\nverification/assert/PhaseMeter_Verification_Assert.sv\nsub/DspCounter.sv\n",
+        encoding="utf-8",
+    )
+    paths.synth_dir.mkdir(parents=True)
+
+    text = write_macro_filelist(paths).read_text(encoding="utf-8")
+
+    assert text.splitlines() == [
+        "../../chisel/PhaseMeterA/PhaseMeter.sv",
+        "../../chisel/PhaseMeterA/sub/DspCounter.sv",
+    ]
+
+
+def test_rewrite_macro_instance_renames_kept_hierarchy_type(tmp_path: Path) -> None:
+    netlist = tmp_path / "top.v"
+    netlist.write_text(
+        "module DigitalPhaseMeterTop(clock);\n"
+        "  \\PhaseMeter$DigitalPhaseMeterTop.controller.phaseMeter  controller_phaseMeter (\n"
+        "    .clock(clock)\n"
+        "  );\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    rewrite_macro_instance(netlist)
+    text = netlist.read_text(encoding="utf-8")
+    assert "PhaseMeter  controller_phaseMeter (" in text
+    assert "DigitalPhaseMeterTop.controller.phaseMeter" not in text.split("controller_phaseMeter")[0]
+
+    with pytest.raises(AssertionError, match="blackbox 实例"):
+        rewrite_macro_instance(netlist)
+    netlist.write_text("module DigitalPhaseMeterTop();\nendmodule\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="blackbox 实例"):
+        rewrite_macro_instance(netlist)
 
 
 def test_write_synth_filelist_uses_paths_relative_to_the_filelist(tmp_path: Path) -> None:

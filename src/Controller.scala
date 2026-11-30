@@ -38,10 +38,9 @@ open class ControllerOutPayload(using override val cfg: Config) extends PhaseMet
   *
   * 两者共用 `PhaseMeter` 的异步采样链，因此切换不改变测量通路的延迟，相位差只是被量化到 1 个测量时钟周期（即相位计本身的分辨率）。使能无效时片内源在上级被门成恒低。
   *
-  * 时钟与复位：闸门计数 FSM 与结果锁存工作在隐式 `clock` / `reset`（低速域），`PhaseMeter` 例化在 `withClockAndReset(dspClock, dspReset)` 里。高速域的
-  * `dspReset` 由本模块内部的 `ResetSynchronizer` 从主复位同步得到（异步置位、与 `dspClock` 同步释放，同步链带 `ASYNC_REG`），因此复位释放与消费它的
-  * 时钟同域。注意该模块的复位输入是**低有效**的（顶层接 PS 的 `resetn`），主复位是高有效，接入前必须取反。 `cfg.platform` 决定 `reset` / `dspReset`
-  * 的类型：`Platform.FPGA` 是同步 `Bool`，`Platform.ASIC` 是 `AsyncReset`。
+  * 时钟与复位：闸门计数 FSM 与结果锁存工作在隐式 `clock` / `reset`（低速域），`PhaseMeter` 用 `withClock(dspClock)` 例化。高速域的复位同步器现在在 `PhaseMeter`
+  * 内部：它把本模块的高有效 `reset` 按 `dspClock` 异步置位、同步释放，复位释放与消费它的时钟同域。这样做 ASIC 硬宏时同步链也落在宏内部， 顶层不需要再为高速域单独生成复位。 `cfg.platform` 决定
+  * `reset` 的类型：`Platform.FPGA` 是同步 `Bool`， `Platform.ASIC` 是 `AsyncReset`。
   *
   * @param cfg
   *   全局配置：闸门/边沿/相位计数器位宽与平台实现
@@ -58,11 +57,10 @@ class Controller(using val cfg: Config) extends Module:
     private val out = RegInit(chiselTypeOf(io.out).Lit(_.valid -> false.B))
     io.out := out
 
-    // 高速域复位：由本模块自己的复位同步链产生（异步置位、与 dspClock 同步释放）。
-    // ResetSynchronizer 的输入是**低有效**复位（顶层接 PS 的 resetn），而隐式 reset 是高有效主复位，
-    // 必须取反后接入；直接传 reset.asBool 会让 dsp 域在系统复位撤销后被永久按在复位里。
-    private val dspReset = ResetSynchronizer(dspClock, !reset.asBool)
-    private val phaseMeter = withClockAndReset(dspClock, dspReset) { Module(PhaseMeter()) }
+    // 高速域复位由 PhaseMeter 内部的 ResetSynchronizer 产生（异步置位、
+    // 与 dspClock 同步释放）；这里只把高速时钟接进去，复位由 PhaseMeter
+    // 自己的隐式复位端口接收本模块的高有效 reset。
+    private val phaseMeter = withClock(dspClock) { Module(PhaseMeter()) }
 
     // io.sig 由上级在本域做完使能门控与二选一后送来，这里直接进测量核心的异步采样链
     phaseMeter.io.sig := io.sig

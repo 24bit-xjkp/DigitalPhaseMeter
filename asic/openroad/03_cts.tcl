@@ -5,21 +5,24 @@
 #
 # 本阶段只建 ss 场景：MCMM 的三份同名 liberty 会让 TritonCTS 的 dummy-load 候选
 # 选到未链接到 LEF master 的 tt/ff cell（CTS-0118），只读 ss 可以保留 dummy
-# load 平衡；04/05 阶段会重新读三个 corner 做 MCMM 修复与报告。
+# load 平衡；04/05/06 阶段会重新读三个 corner，分别做 MCMM 修复和最终报告。
 
 source [file join [file dirname [info script]] config.tcl]
 
 log_stage "读入 placement 数据库"
+# 先读 ss 的 HD liberty，再 read_db（read_db 之后不能 read_liberty）
+foreach lib $SS_LIBS {
+    read_liberty $lib
+}
 read_db $PLACE_DB
 # CTS 阶段只读 ss（主场景）：MCMM 会把 ss/tt/ff 三份同名 liberty 都读进默认
 # network，而 dbNetwork 只把先读入的 ss cell 链到 LEF master；TritonCTS 的
 # dummy-load 候选会遍历所有 library，一旦选到 tt/ff 的同名 clkinv，staToDb()
 # 拿不到物理 master，就会报 CTS-0118。只读 ss 时时钟树仍会插入 dummy load
-# 平衡叶子负载，CTS 后修复也在这个场景完成；04/05 阶段会重新读三个 corner
+# 平衡叶子负载，CTS 后修复也在这个场景完成；04/05/06 阶段会重新读三个 corner
 # 做 MCMM 修复与报告。
-read_liberty $SS_LIB
 read_sdc -mode $SDC_MODE $SDC
-define_scene ss -liberty $SS_LIB -mode $SDC_MODE
+define_scene ss -liberty $SS_LIBS -mode $SDC_MODE
 set_scene ss
 set_sky130_wire_rc
 set_sky130_routing_layers
