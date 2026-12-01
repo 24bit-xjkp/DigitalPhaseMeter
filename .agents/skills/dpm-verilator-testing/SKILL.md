@@ -26,7 +26,7 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
 要点：
 
 - **新增测试通常只需新增 `test/<Name>.cpp`**，不要为每个测试手工加目标；`<Name>` 必须与 `build/chisel/<Name>/` 的目录名一致（即 Chisel 模块名或 `Emit<Name>A` 对应的目录名，如 `DspCounterA`）。
-- 当前共 12 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` 用 20ns 时钟验证 115200 8N1 收发。
+- 当前共 13 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` / `UartSlave` 用 20ns 时钟验证 115200 8N1 收发；`UartSlave` 在 8N1 帧上再做一层协议解码，检查写命令的地址 / strb / 小端数据、读命令的地址转发与 4 字节响应，以及事务结束后不自动重发读响应。
 - 测试用例通过 `add_tests("rtl", { runargs = { "+verilator+rand+reset+2", "-fc" } })` 声明；`-fc` 让 doctest 强制彩色输出。
 - **SV 编译选项**是 `--trace-fst --x-assign unique --x-initial unique -Wno-SYMRSVDWORD
   -DENABLE_INITIAL_REG_`，另外按目标追加

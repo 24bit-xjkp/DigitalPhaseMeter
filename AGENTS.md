@@ -41,7 +41,7 @@
 | 入口                     | 职责                                                                                          |
 | ------------------------ | --------------------------------------------------------------------------------------------- |
 | `./mill`                 | 编译 Scala、运行 Chisel 生成 SystemVerilog（`Emit<Name>` → `build/chisel/<Name>/`，ASIC 变体 `Emit<Name>A` → `build/chisel/<Name>A/`），并执行 Scalafix 检查（也是 Verilator 测试目标构建时的自动生成入口） |
-| `xmake`                  | 构建 Verilator 测试目标（当前 12 个，含 `DspCounterA` / `PhaseMeterA`）、运行测试（测量通路与顶层 IP）；构建目标时自动调用 `./mill emit <模块名>` 生成/更新 SV |
+| `xmake`                  | 构建 Verilator 测试目标（当前 13 个，含 `DspCounterA` / `PhaseMeterA`）、运行测试（测量通路与顶层 IP）；构建目标时自动调用 `./mill emit <模块名>` 生成/更新 SV |
 | Verilator                | 由 xmake 的目标规则调用，编译生成的 SystemVerilog                                             |
 | `sim/run_handoff_tb.sh`  | 用 Vivado xsim 跑依赖 MMCM 原语的联调激励（真实 `MMCME2_ADV` 行为模型）                       |
 | `uv run dpm-vivado-flow` | 增量打包 IP、创建/刷新 block design、综合实现与导出 XSA（`vivado/flow/`；Tcl 脚本是其执行层） |

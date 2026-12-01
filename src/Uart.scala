@@ -1,6 +1,7 @@
 package DigitalPhaseMeter
 
 import chisel3.*
+import chisel3.experimental.noPrefix
 import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
@@ -10,6 +11,7 @@ class UartBundle extends Bundle:
     val data = DeqIO(UInt(8.W))
 
 class UartTx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
+    override def desiredName: String = s"UartTxM$mantissaWidth"
     val io = IO(UartBundle())
     // 移位寄存器末尾放两个停止位标记：第 9 个触发沿输出停止位，第 10 个触发沿
     // 把它移空并把 ready 拉高。这样 ready 在停止位完整发送完之前保持为假，
@@ -42,9 +44,10 @@ class UartTx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
 
 class UartRx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
     private val overSample = cfg.uartOverSample
+    override def desiredName: String = s"UartRxM${mantissaWidth}O$overSample"
     require(overSample >= 8)
     val io = IO(Flipped(UartBundle()))
-    private val pipeline = MyShiftRegisters(io.sig, 3, true.B)
+    private val pipeline = noPrefix(MyShiftRegisters(io.sig, 3, true.B))
     private val sig = pipeline.last
     // 采样时钟常开：接收不能依赖下游是否 ready，否则下游未就绪时整帧都会漏采。
     // 下游的背压只影响 data.valid 何时被消费，不影响线上的采样。
@@ -55,20 +58,24 @@ class UartRx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
     private val state = RegInit(sIdle)
     private val isIdle = dontTouch(state === sIdle)
 
-    private val sampleCnt = Counter(0 until overSample, trigger, isIdle)
-    private val (sampleIndex, sampleCntOverflow) = sampleCnt
+    private val sampleCounter = Counter(0 until overSample, trigger, isIdle)
+    private val (sampleCnt, sampleCntOverflow) = sampleCounter
+    sampleCnt.suggestName("sampleCnt")
+    sampleCntOverflow.suggestName("sampleCntOverflow")
     private def genSample =
         val samples = Reg(Vec(3, Bool()))
         val middleIndex = overSample / 2 - 1
         val sampleIndexes = Seq((middleIndex - 1).U, middleIndex.U, (middleIndex + 1).U)
-        samples.zip(sampleIndexes).foreach((sample, index) => when(sampleIndex === index) { sample := sig })
+        samples.zip(sampleIndexes).foreach((sample, index) => when(sampleCnt === index) { sample := sig })
         samples(0) & samples(1) | samples(0) & samples(2) | samples(1) & samples(2)
-    private val sample = genSample
+    private val sample = noPrefix(genSample)
 
     private val startDetector = pipeline.last && !pipeline.init.last
     private val isSampling = dontTouch(state === sSampling)
-    private val bitCnt = Counter(0 until 8, sampleCntOverflow, !isSampling)
-    private val (_, bitCntOverflow) = bitCnt
+    private val bitCounter = Counter(0 until 8, sampleCntOverflow, !isSampling)
+    private val (bitCnt, bitCntOverflow) = bitCounter
+    bitCnt.suggestName("bitCnt")
+    bitCntOverflow.suggestName("bitCntOverflow")
     switch(state):
         is(sIdle) { when(startDetector) { state := sStart } }
         is(sStart) { when(sampleCntOverflow) { state := Mux(sample, sIdle, sSampling) } }
