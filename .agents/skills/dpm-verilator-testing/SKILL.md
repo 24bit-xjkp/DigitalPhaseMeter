@@ -26,7 +26,7 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
 要点：
 
 - **新增测试通常只需新增 `test/<Name>.cpp`**，不要为每个测试手工加目标；`<Name>` 必须与 `build/chisel/<Name>/` 的目录名一致（即 Chisel 模块名或 `Emit<Name>A` 对应的目录名，如 `DspCounterA`）。
-- 当前共 13 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` / `UartSlave` 用 20ns 时钟验证 115200 8N1 收发；`UartSlave` 在 8N1 帧上再做一层协议解码，检查写命令的地址 / strb / 小端数据、读命令的地址转发与 4 字节响应，以及事务结束后不自动重发读响应。
+- 当前共 14 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DigitalPhaseMeterTopA`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` / `DigitalPhaseMeterTopA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA` / `./mill emit DigitalPhaseMeterTopA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`、`build/chisel/DigitalPhaseMeterTopA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` / `UartSlave` 用 20ns 时钟验证 115200 8N1 收发；`UartSlave` 在 8N1 帧上再做一层协议解码，检查写命令的地址 / strb / 小端数据、读命令的地址转发与 4 字节响应，以及事务结束后不自动重发读响应。
 - 测试用例通过 `add_tests("rtl", { runargs = { "+verilator+rand+reset+2", "-fc" } })` 声明；`-fc` 让 doctest 强制彩色输出。
 - **SV 编译选项**是 `--trace-fst --x-assign unique --x-initial unique -Wno-SYMRSVDWORD
   -DENABLE_INITIAL_REG_`，另外按目标追加
@@ -56,9 +56,15 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
   `A` 后缀；因此各自放在独立目标里编译，不要尝试把两个目录的 SV 编进同一个仿真库。
 - 两个实现的端口相同、测试逻辑也基本相同时，把公共逻辑写进 `test/<Name>.cppm`（如
   `test/DspCounter.cppm` → `export module DspCounterCommon`，`test/PhaseMeter.cppm` →
-  `export module PhaseMeterCommon`）。`test/xmake.lua` 扫描 `test/*.cppm`，为每个文件自动创建
+  `export module PhaseMeterCommon`，`test/DigitalPhaseMeterTop.cppm` →
+  `export module DigitalPhaseMeterTopCommon`）。`test/xmake.lua` 扫描 `test/*.cppm`，为每个文件自动创建
   `<Name>Common` object 目标；所有名字以 `<Name>` 开头的 `.cpp` 目标会自动依赖该公共模块
   （`DspCounter.cpp` / `DspCounterA.cpp` 前缀匹配 `DspCounter`，共用 `DspCounterCommon`）。
+- 两个实现的**端口或传输方式不同**时（如 `DigitalPhaseMeterTop` 用 AXI4-Lite、`DigitalPhaseMeterTopA`
+  用 UART），把差异收敛到公共模块里的一个非模板接口（如 `bus_t` 的 `read` / `write` /
+  `assert_reset_idle`），用例协程只依赖这个接口，仍保持为普通函数；`bus_t` 的读/写实现是
+  **虚协程**，由各测试文件按真实时序实现。这样模板只出现在 `run_case<bench_t>`（需要 DUT 类型），
+  消费方只提供自己的 `transport_port_t` / `bus_t` 实现与 `bench_t`。
 - 公共 `.cppm` **不包含 Verilator 生成头**，并且只有确实依赖 DUT 类型的部分才写成模板——公共模块
   编译一次、被两个测试目标链接，模板体则会在每个消费方按各自的 `dut_t` 重新实例化：
   - `struct port_t` 是**普通结构体**（字段与 DUT 类型无关），只有构造函数是
@@ -214,22 +220,35 @@ W 握手 → 撤销 → 等 B）。本项目 `sim/tb_src_handoff.sv` 早期版�
 完成前不检查，因此不需要额外的复位保护端口；在 `+verilator+rand+reset+2` 下验证过复位前不误报；复位撤销后断言生效（临时删掉 `phaseCntEnable` 清零项会被 checker 抓住）。详细约定见
 `dpm-chisel-rtl` 的“硬件断言与形式化”。
 
-## 顶层 IP 测试（`test/DigitalPhaseMeterTop.cpp`）
+## 顶层 IP 测试（`test/DigitalPhaseMeterTop.cpp` / `test/DigitalPhaseMeterTopA.cpp`）
 
 `DigitalPhaseMeterTop` 目标是**寄存器堆到测量通路的守门人**：其它用例直接驱动子模块端口，不经过
-AXI 从口与 `ControlRegs`，只有这个目标能抓到「寄存器堆往下游的输出接错/被优化掉」这类缺陷。
+传输从口与 `ControlRegs`，只有这两个目标能抓到「寄存器堆往下游的输出接错/被优化掉」这类缺陷。
+两个实现（FPGA 用 AXI4-Lite、ASIC 用 UART）的测量与控制语义相同，用例本体都放在
+`test/DigitalPhaseMeterTop.cppm`（`export module DigitalPhaseMeterTopCommon`）：`port_t` 只含公共
+端口，传输差异由 `bus_t` 的 `read` / `write` / `assert_reset_idle` 虚协程表达。两个 `.cpp` 只提供
+传输实现、`bench_t` 与 base name；新增用例应加在公共模块里，让两个目标一起回归。
 
-- 用 AXI4-Lite BFM 按 BD 里的**真实基地址** `0x43C0_0000 + 偏移` 驱动（不是裸偏移），与上板时
-  PS 看到的地址一致。
-- 覆盖：复位期间从口不握手与释放后控制/状态寄存器默认值（结果字 `RESULT_GATE/EDGE/PHASE`
-  不复位、`RESULT_SEQ` 复位为 0）；`GATE_TARGET` 写数据先到与字节选通；测量启动的
-  `busy` / `resultValid` / 中断时序与 `gateCnt` / `edgeCnt` / `phaseCnt` 结果校验；`IRQ_STATUS`
-  W1C 与只读寄存器写忽略；第二次更短闸门测量；结果只保留最新一条与 `LOST_COUNT`；`CTRL.clear`
-  复位结果区与序号；中断使能门控；目标闸门在启动拍锁存；busy 期间重复 start 被忽略；片内源
-  （用 `generate_clock` 产生的 640ns/160ns 理想时钟代替 MMCM 输出）与外部输入（400ns/120ns）
-  切换；busy 期间 `CTRL.clear` 当拍生效而在途测量继续跑完；`CTRL.forceStop` 中止源无边沿、永远
-  完不成的测量（busy 清零、无结果、结果区不变），随后切到片内源重新测量成功；第二次复位回到
-  默认值（结果字除外：`RESULT_GATE/EDGE/PHASE` 保留原值、`RESULT_SEQ` 复位为 0）。
+- FPGA 版按 BD 里的**真实基地址** `0x43C0_0000 + 偏移` 驱动 AXI4-Lite（不是裸偏移），与上板时
+  PS 看到的地址一致；ASIC 版按 `src/UartSlave.scala` 的帧格式访问同一套寄存器：控制帧低 4 位是
+  字地址、高 4 位是 strb（0 = 读、非 0 = 写），写/读数据都是 4 字节小端。
+- `DigitalPhaseMeterTopA` 的 UART 是 115200 @ 50MHz，一笔事务（控制帧 + 4 个数据帧）要 21700 个
+  低速周期。公共用例的闸门时间按这个量级取（`gate_slow = 200000` / `gate_fast = 12000`），保证
+  「刚启动就读 STATUS」「busy 期间写 `CTRL.clear` 后读 4 个结果字」都落在测量完成之前；这些是
+  **接口时延参数**，不是行为差异，不要为 ASIC 版放宽断言。
+- 读响应几乎与读控制帧的停止位同时开始（从设备在控制字节停止位采样后立刻发送）。UART 测试的
+  读控制帧在停止位期间轮询 `s_uart_tx` 的下降沿来对齐响应起始位，不能照搬「等线路空闲再等起始沿」
+  的常规接收写法：等线路空闲时响应帧已经在发送，采到的会是一帧的中间。
+- 覆盖：复位期间从口不握手 / UART 发送线保持空闲高电平，释放后控制/状态寄存器默认值（结果字
+  `RESULT_GATE/EDGE/PHASE` 不复位、`RESULT_SEQ` 复位为 0）；`GATE_TARGET` 字节选通（AXI 版额外
+  测写数据通道先到）；测量启动的 `busy` / `resultValid` / 中断时序与
+  `gateCnt` / `edgeCnt` / `phaseCnt` 结果校验；`IRQ_STATUS` W1C 与只读寄存器写忽略；第二次更短
+  闸门测量；结果只保留最新一条与 `LOST_COUNT`；`CTRL.clear` 复位结果区与序号；中断使能门控；
+  目标闸门在启动拍锁存；busy 期间重复 start 被忽略；片内源（用 `generate_clock` 产生的
+  640ns/160ns 理想时钟代替 MMCM 输出）与外部输入（400ns/120ns）切换；busy 期间 `CTRL.clear`
+  当拍生效而在途测量继续跑完；`CTRL.forceStop` 中止源无边沿、永远完不成的测量（busy 清零、无
+  结果、结果区不变），随后切到片内源重新测量成功；第二次复位回到默认值（结果字除外：
+  `RESULT_GATE/EDGE/PHASE` 保留原值、`RESULT_SEQ` 复位为 0）。
 - 理想信号源直接用 `generate_clock(port.sig, period, offset)`：第三个参数是**起始延时**，两路之间
   的延时差就是相位差；不要为周期信号另写方波 helper。带上误差容限的判据用 `verilator_utils::approx`
   表达（与 `test/Controller.cpp` 的闸门/边沿/相位容限同一套写法）。

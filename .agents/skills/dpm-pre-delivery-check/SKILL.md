@@ -95,13 +95,15 @@ sim/run_handoff_tb.sh      # xsim：真实 MMCM 联调（SystemVerilog 激励，
   见 `script/rule.lua` 的 `mill.verilator.shared`）：改完 RTL 不需要手工先跑 `./mill emit`；为 xsim /
   Vivado 准备产物时仍按各自入口生成（`sim/run_handoff_tb.sh` 自带生成入口，Vivado 流程需要先手工跑
   `./mill emit DigitalPhaseMeterTop MmcmDrpController`）。
-- 当前共 13 个 Verilator 测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DspCounter`、`DspCounterA`、
-  `EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。改了
+- 当前共 14 个 Verilator 测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DigitalPhaseMeterTopA`、
+  `DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、
+  `UartRx`、`UartSlave`、`UartTx`。改了
   `Axi*.scala`、`ControlRegs.scala`、`DigitalPhaseMeterTop.scala`、`Utils.scala`（`Config` /
-  `Platform`）或 `ResetSynchronizer.scala` 时，**必须**跑 `xmake test -v`（含 `DigitalPhaseMeterTop`
-  顶层用例）：这些通路只有经过 AXI 从口与寄存器堆的顶层用例覆盖得到，并把新寄存器纳入该用例。
-  顶层用例验证 FPGA 单份实现（同步复位）；没有平台宏、没有 `--top`、没有平台包装层，
-  ASIC 对照由 `DspCounterA` / `PhaseMeterA` 两个目标的 `cfg.platform` 实现覆盖。改了平台相关逻辑
+  `Platform`）或 `ResetSynchronizer.scala` 时，**必须**跑 `xmake test -v`（含 `DigitalPhaseMeterTop` /
+  `DigitalPhaseMeterTopA` 顶层用例）：这些通路只有经过传输从口与寄存器堆的顶层用例覆盖得到，并把新寄存器
+  纳入公共用例（`test/DigitalPhaseMeterTop.cppm`）。两个顶层目标验证的是同一份测量/控制逻辑的两种实现：
+  FPGA 版走 AXI4-Lite 从口（同步复位），ASIC 版走 UART 从口（异步复位），用例本体共用；ASIC 侧其余
+  `cfg.platform` 差异由 `DspCounterA` / `PhaseMeterA` 覆盖。改了平台相关逻辑
   （`Config` / `ResetSynchronizer` / `DspCounter` / `PhaseMeter`）时，FPGA 与 ASIC 变体的目标都要跑。
 - 只改了测量通路（`Controller` / `PhaseMeter` / `EdgeDetector` / `DspCounter`）时，
   直接跑 `xmake test -v` 即可（构建测试目标时会自动生成产物）；但顶层的端口或行为变了也要把顶层用例跑齐。

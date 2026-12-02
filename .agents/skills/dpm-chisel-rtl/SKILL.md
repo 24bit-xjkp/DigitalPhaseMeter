@@ -177,6 +177,11 @@ object EmitDspCounterA extends Main(using Config.asic):
 - 不要手工维护源文件列表，也不要依赖目录 glob（源文件顺序由 firtool 决定）。
 - 新模块没有出现在 `filelist.f` 中，说明生成没有跑到，或产物目录不对（见上一节的生成入口）。
 - 文件顺序即 firtool 的拓扑顺序，`filelist.f` 就是权威列表。
+- **生成入口不清空产物目录**：`emit` 只覆盖本次生成的文件，旧文件会留在 `build/chisel/<Name>/`。模块
+  集合变小（例如顶层从 AXI4-Lite 从口换成 UART 从口）后，`appendVerificationBinds` 仍会把残留的
+  `verification/**/layers-*.sv` 追加进 `filelist.f`，其中引用的 checker 可能指向已不存在的模块，
+  Verilator 报 `NOTFOUNDMODULE`。遇到这种情况删除 `build/chisel/<Name>/` 后重新生成（`build/` 是
+  构建产物，不入库）。
 - **生成目录名、filelist 中的文件名与模块名不一定相同**：模块可用 `override def desiredName` 改名，
   例如 `EdgeDetector` 生成 `EdgeDetectorRising`/`EdgeDetectorBoth`——`filelist.f` 里列的是后者，而目录仍叫
   `build/chisel/EdgeDetector/`。消费方一律按 `filelist.f` 取文件与模块，不要按目录名
