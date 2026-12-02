@@ -365,6 +365,39 @@ object EmitDspCounterA extends Main(using Config.asic):
     半个周期」改成两个独立累加器（`phase1` / `phase2`，初值 `-phaseWord`），而不是
     `phase - phaseWord` 后再取最高位；实在需要中间 wire 时，把它写进寄存器。
 
+## ASIC padframe 顶层
+
+`src/PadFrame.scala` 的 `DigitalPhaseMeterPadFrame` 是 `--padframe` 流程的顶层，
+`src/Pad.scala` 提供 sky130 IO / 电源 pad 的 `ExtModule` 与连线辅助。要点：
+
+- 顶层端口用 `Analog(1.W)` 声明（生成 `inout p_*`）；输入 pad 的 `IN` 经
+  `.asClock` / `.asAsyncReset` 接到 core 的 `clock` / `resetn` / `dspClock`。
+  现在 `Gpio.input` 直接接收 `Bool`/`Clock`/`AsyncReset` 目标并驱动它，返回
+  pad 模块；顶层再写 `val u_pad_clock = Gpio.input(dpmTop.clock, p.clock, false)`。
+  pad 实例最终要绑定到顶层 `val u_pad_*`：不要把辅助函数写成“先返回 Bool、
+  再在 `dpmTop.clock := ...` 里赋值”，否则 firtool 会给实例名加
+  `dpmTop_clock_` 之类的前缀，而 ASIC 流程的 `PAD_RING`、电源连接和签核脚本
+  按 `u_pad_*` 名字查找 pad。
+- `ExtModule` 只声明实际连接的端口（`PAD`、控制脚、输入 `IN`，以及本设计要用
+  的 `TIE_HI_ESD`/`TIE_LO_ESD`）。未连接的 `Analog` inout 会被 firtool 生成
+  悬空 wire；不声明 `AMUXBUS_*`/`PAD_A_*` 等未用端口就不会产生这些网络，
+  OpenROAD 仍按 LEF 链接真实引脚。
+- 电源/地 pad 在 Chisel 里没有逻辑端口。`synth_padframe.ys` 用
+  `setattr -set keep 1` 保留它们，否则 `synth` / `opt_clean` 会把没有输出的
+  黑盒实例删掉；电源/地 pad 的 Yosys 空壳由 `dpm-prepare-pdk` 生成到
+  `build/asic/`，仓库里没有手写的 padframe Verilog。
+- **控制脚的电平域**：`HLD_H_N`/`ENABLE_H` 在 VDDIO(3.3V) 域，
+  `ENABLE_INP_H` 也要求 VDDIO 域电平；按 PDK `sky130_fd_io` user guide，这些
+  脚必须接 I/O cell 自己的 `TIE_HI_ESD`/`TIE_LO_ESD`，不能用 VDDC(1.8V) 域的
+  `conb_1` 常量。其余静态配置脚才用 `1'b0/1'b1`，交给 `hilomap` +
+  `repair_tie_fanout`。
+- **派生 LEF 的 TIE 引脚**：`prepare_pdk._collapse_gpio_pin_ports` 必须把
+  `TIE_HI_ESD`/`TIE_LO_ESD` 和普通信号脚一样收成 core 侧 1um patch
+  （`_GPIO_PAD_KEEP_PINS` 里不要保留它们）。保留原生长条会把 VDDIO 域的局部
+  net 引到 pad 边缘的 GRT keepout 里，`04_grt.tcl` 的
+  `global_route -end_incremental` 报 GRT-0116 拥塞，流程到不了详细布线与签核。
+- `Gpio` 的参数不要叫 `name`：与 `BaseModule.name` 冲突，用 `padName`。
+
 ## 时钟域与复位分配
 
 `Controller` 同时使用两个时钟：低速 `clock` 域（FSM、闸门计数）与高速 `dspClock` 域（测量核心）。新增逻辑时先确定它属于哪个域：

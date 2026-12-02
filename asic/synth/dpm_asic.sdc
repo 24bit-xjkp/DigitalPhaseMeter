@@ -36,20 +36,9 @@ set_clock_uncertainty -setup $CLOCK_UNCERTAINTY [get_clocks {clock dspClock}]
 set_clock_uncertainty -hold 0.1 [get_clocks {clock dspClock}]
 set_clock_transition 0.1 [get_clocks {clock dspClock}]
 
-# AXI4-Lite 数据端口统一按主时钟约束，留 2ns 外部延迟（约一个周期的 10%）
-set_input_delay 2.0 -clock clock [get_ports {
-    s_axi_lite_awaddr[*] s_axi_lite_awprot[*] s_axi_lite_awvalid
-    s_axi_lite_wdata[*] s_axi_lite_wstrb[*] s_axi_lite_wvalid
-    s_axi_lite_bready
-    s_axi_lite_araddr[*] s_axi_lite_arprot[*] s_axi_lite_arvalid
-    s_axi_lite_rready
-}]
-set_output_delay 2.0 -clock clock [get_ports {
-    s_axi_lite_awready s_axi_lite_wready
-    s_axi_lite_bresp[*] s_axi_lite_bvalid
-    s_axi_lite_arready s_axi_lite_rdata[*] s_axi_lite_rresp[*]
-    s_axi_lite_rvalid interrupt
-}]
+# UART 从口按主时钟约束，留 2ns 外部延迟（约一个周期的 10%）
+set_input_delay 2.0 -clock clock [get_ports s_uart_rx]
+set_output_delay 2.0 -clock clock [get_ports {s_uart_tx interrupt}]
 set_load 0.05 [all_outputs]
 
 # 两个时钟分别来自 PS 和 PL 内 MMCM，相位关系固定不了；控制器内部用

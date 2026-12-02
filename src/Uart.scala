@@ -10,7 +10,8 @@ class UartBundle extends Bundle:
     val sig = Output(Bool())
     val data = DeqIO(UInt(8.W))
 
-class UartTx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
+class UartTx(using val cfg: Config) extends Module:
+    private val mantissaWidth = cfg.uartClkDivMantissaWidth
     override def desiredName: String = s"UartTxM$mantissaWidth"
     val io = IO(UartBundle())
     // 移位寄存器末尾放两个停止位标记：第 9 个触发沿输出停止位，第 10 个触发沿
@@ -25,7 +26,7 @@ class UartTx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
         shiftReg := Cat(true.B, true.B, io.data.bits)
         sig := false.B
     private val busy = RegNext(!ready, false.B)
-    private val trigger = ClockDivider(cfg.clockFrequency / baudRate, busy, mantissaWidth)
+    private val trigger = ClockDivider(cfg.clockFrequency.toDouble / cfg.uartBaudRate, busy, mantissaWidth)
     when(trigger):
         sig := shiftReg(0)
         shiftReg := shiftReg >> 1.U
@@ -42,7 +43,8 @@ class UartTx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
     // 空闲且没有新数据时，发送线保持空闲高电平。
     AssertProperty(io.data.ready && !io.data.fire |=> io.sig, label = Some("line must idle high"))
 
-class UartRx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
+class UartRx(using val cfg: Config) extends Module:
+    private val mantissaWidth = cfg.uartClkDivMantissaWidth
     private val overSample = cfg.uartOverSample
     override def desiredName: String = s"UartRxM${mantissaWidth}O$overSample"
     require(overSample >= 8)
@@ -51,7 +53,8 @@ class UartRx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
     private val sig = pipeline.last
     // 采样时钟常开：接收不能依赖下游是否 ready，否则下游未就绪时整帧都会漏采。
     // 下游的背压只影响 data.valid 何时被消费，不影响线上的采样。
-    private val trigger = ClockDivider(cfg.clockFrequency / baudRate / overSample, true.B, mantissaWidth)
+    private val trigger =
+        ClockDivider(cfg.clockFrequency.toDouble / cfg.uartBaudRate / overSample, true.B, mantissaWidth)
 
     private object StateEnum extends ChiselEnum { val sIdle, sStart, sSampling, sStop = Value }
     import StateEnum.*
@@ -111,7 +114,7 @@ class UartRx(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Co
     AssertProperty(io.data.valid && !io.data.fire |=> io.data.valid, label = Some("valid must hold until consumed"))
 
 object EmitUartTx extends Main:
-    protected def emit: Unit = emitSystemVerilog(UartTx(115200))
+    protected def emit: Unit = emitSystemVerilog(UartTx())
 
 object EmitUartRx extends Main:
-    protected def emit: Unit = emitSystemVerilog(UartRx(115200))
+    protected def emit: Unit = emitSystemVerilog(UartRx())

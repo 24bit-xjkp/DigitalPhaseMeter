@@ -27,7 +27,11 @@ enum Platform { case FPGA, ASIC }
   * @param clockFrequency
   *   主时钟域频率 (Hz)
   * @param uartOverSample
-  *   UART接收端过采样倍数
+  *   UART 接收端过采样倍数
+  * @param uartClkDivMantissaWidth
+  *   UART 时钟分频器小数位数
+  * @param uartBaudRate
+  *   UART 收发器波特率
   */
 case class Config(
     val platform: Platform = Platform.FPGA,
@@ -36,7 +40,9 @@ case class Config(
     val edgeCntWidth: Int = 32,
     val phaseCntWidth: Int = 32,
     val clockFrequency: Int = 50_000_000,
-    val uartOverSample: Int = 16
+    val uartOverSample: Int = 16,
+    val uartClkDivMantissaWidth: Int = 4,
+    val uartBaudRate: Int = 115200
 )
 
 object Config:

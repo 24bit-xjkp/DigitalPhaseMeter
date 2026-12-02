@@ -252,7 +252,8 @@ uv run dpm-prepare-pdk                                         # 准备 ss/tt/ff
 `uv sync` 会把 `asic/flow`（`dpm-asic-flow`、`dpm-prepare-pdk`）与 `vivado/flow` 一起
 装进根 `.venv`。`dpm-asic-flow synth` 先用 `./mill emit DigitalPhaseMeterTopA` 生成异步复位实现到
 `build/chisel/DigitalPhaseMeterTopA/`，再把该目录的 `filelist.f` 改写成
-`build/asic/synth/filelist.f`。Yosys 前端用 `read_slang` 读这份文件（顶层
+`build/asic/synth/filelist.f`（`--padframe` 时改为生成
+`DigitalPhaseMeterPadFrame` 并消费它的 `filelist.f`）。Yosys 前端用 `read_slang` 读这份文件（顶层
 `DigitalPhaseMeterTop`，不定义任何平台宏），综合固定使用 `ss_100C_1v60`：
 `clockgate` 从 ss liberty 自动选 ICG 做时钟门控，`dfflibmap`、`read_liberty` 与
 ABC 分域时序映射也都用 ss。ABC 按域分别映射（dspClock 域 2222ps/450MHz、
@@ -260,8 +261,16 @@ clock 域 20000ps/50MHz）；状态寄存器带 `fsm_encoding="auto"`，firtool 
 `disallowPackedArrays` 让状态表下降成 `casez`，标准 `synth` 即可提取并重编码两个
 FSM（Yosys 为 one-hot）。OpenROAD 在 `asic/openroad/config.tcl` 同时读入 ss/tt/ff
 三套 liberty 并定义 ss/tt/ff 三个 scene（MCMM），`dpm-asic-flow synth` 会先准备三个
-corner；floorplan 的 `-utilization 60` 即 0.6，161 个 IO 按端口顺序平均约束到芯片
-左右两边。产物在 `build/asic/`。查看最终 GDS：
+corner；floorplan 的 `-utilization 60` 即 0.6，UART 从口的 11 个 IO 按端口顺序
+平均约束到芯片左右两边。另有实验性的 `--padframe` 四边 pad 环（11 个 OVTV2
+信号 pad + 3.3V/1.8V/VSS 三个电源 pad 分到 die 四边，用 sky130_fd_io 库）。
+Chisel 生成的 `DigitalPhaseMeterPadFrame` 与 core 由 Yosys 一起综合，不再依赖
+手写 wrapper；pad 控制脚写成 0/1 后经 `hilomap -singleton` 和 OpenROAD
+`repair_tie_fanout` 接成 tie cell；可完整跑到
+详细布线与 GDS；纯 HD 版 die 667.5 x 726um。`--padframe --phasedet-macro` 还能把
+675MHz 的 PhaseMeter HS 硬宏摆进 padframe core（die 694.8 x 726um）；两种 padframe
+都 LVS match，KLayout DRC 仅剩 8 条 OVTV2 pad 单元内部 m1.3ab（集成部分 0），见
+[`asic/README.md`](asic/README.md#padframe-模式padframe实验)。产物在 `build/asic/`。查看最终 GDS：
 
 ```bash
 klayout -l build/asic/openroad/dpm_asic.lyp build/asic/openroad/dpm_asic.gds
@@ -272,7 +281,7 @@ klayout -l build/asic/openroad/dpm_asic.lyp build/asic/openroad/dpm_asic.gds
 分域 ABC（顶层 50MHz / PhaseMeter 450MHz），dspClock 频率由 `DPM_DSP_FREQ_MHZ`
 控制（默认 450MHz，Yosys 与 OpenROAD 同源）。默认流程就是 450MHz + PnR 调优
 （virtual CTS、GRT critical nets 20%、setup margin 1.0、gate cloning、2 次布局迭代
-resynth），实测 ss setup **+0.231ns**、hold +0.277ns、面积 **20276um^2**，DRC 与
+resynth），UART 顶层实测 ss setup **+0.196ns**、hold +0.239ns、面积 **22761um^2**，DRC 与
 天线 0。450MHz 能收敛的关键是 ASIC 计数器用 16×2 位分段流水线（每段 2 位、段间进位
 寄存），0.3ns uncertainty 下不依赖 retime。详见 [`asic/README.md`](asic/README.md)。
 

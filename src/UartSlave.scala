@@ -12,9 +12,10 @@ class UartSlavePorts extends Bundle:
 // 控制帧格式：低4位地址（4字节对齐，省略末尾2位），高4位strb；strb为0表示读取，非0表示写入
 // 写入帧格式：连续接受4字节数据，小端序
 // 读取帧格式：连续发送4字节数据，小端序
-class UartSlave(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
+class UartSlave(using val cfg: Config) extends Module:
     private val addrWidth = 6
     private val dataWidth = 32
+    private val mantissaWidth = cfg.uartClkDivMantissaWidth
     override def desiredName: String = s"UartSlaveA${addrWidth}D${dataWidth}M${mantissaWidth}O${cfg.uartOverSample}"
     private val strbWidth = dataWidth / 8
     val io = IO(new Bundle:
@@ -23,11 +24,11 @@ class UartSlave(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg:
         val rd = EnqIO(AxiLiteReadPayload(addrWidth))
         val rdData = Input(UInt(dataWidth.W)))
 
-    private val rx = Module(UartRx(baudRate, mantissaWidth))
+    private val rx = Module(UartRx())
     rx.io.sig := io.uart.rx
     private val rxData = rx.io.data
     private val rxFire = rxData.fire
-    private val tx = Module(UartTx(baudRate, mantissaWidth))
+    private val tx = Module(UartTx())
     io.uart.tx := tx.io.sig
     private val txData = tx.io.data
     private val wrFire = io.wr.fire
@@ -110,4 +111,4 @@ class UartSlave(val baudRate: Double, val mantissaWidth: Int = 4)(using val cfg:
     AssertProperty(isTx && !txEnd |=> isTx, label = Some("response must not end before four bytes"))
 
 object EmitUartSlave extends Main:
-    protected def emit: Unit = emitSystemVerilog(UartSlave(115200))
+    protected def emit: Unit = emitSystemVerilog(UartSlave())

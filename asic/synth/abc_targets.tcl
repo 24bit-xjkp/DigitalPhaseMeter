@@ -21,7 +21,14 @@ set DSP_PERIOD_PS [expr {round(1000000.0 / $DSP_FREQ_MHZ)}]
 set HD_LIB    build/asic/sky130_fd_sc_hd__ss_100C_1v60_synth.lib
 set HD_CONSTR asic/synth/abc.constr
 
-puts "==> dspClock ${DSP_FREQ_MHZ}MHz -> PhaseMeter(HD) ABC -D ${DSP_PERIOD_PS}ps"
+# 普通流程的顶层是 DigitalPhaseMeterTop；--padframe 把 padframe 和 core 一起
+# 综合后，顶层变为 DigitalPhaseMeterPadFrame，但 50MHz 逻辑仍然在顶层。
+set TOP_DESIGN DigitalPhaseMeterTop
+if {[info exists ::env(DPM_PADFRAME)] && [string trim $::env(DPM_PADFRAME)] eq "1"} {
+    set TOP_DESIGN DigitalPhaseMeterPadFrame
+}
+
+puts "==> dspClock ${DSP_FREQ_MHZ}MHz -> PhaseMeter(HD) ABC -D ${DSP_PERIOD_PS}ps; top=$TOP_DESIGN"
 
 # 不要加 -dress：ABC 的 dress 按等价性转移名字，但在 Yosys 0.71+128 / ABC 1.01
 # 上会把 -liberty 映射后的 .gate 网络改写成 LUT/SOP 逻辑网络（Yosys 读回 $lut），
@@ -29,7 +36,7 @@ puts "==> dspClock ${DSP_FREQ_MHZ}MHz -> PhaseMeter(HD) ABC -D ${DSP_PERIOD_PS}p
 # flatten -separator / rename -wire / rename -unescape 解决。
 
 # select 不带 -add/-del 时会替换当前选择，两个模块各跑一次 abc。
-yosys "select DigitalPhaseMeterTop"
+yosys "select $TOP_DESIGN"
 yosys "abc -liberty $HD_LIB -constr $HD_CONSTR -D 20000"
 yosys {select PhaseMeter$*}
 yosys "abc -liberty $HD_LIB -constr $HD_CONSTR -D $DSP_PERIOD_PS"

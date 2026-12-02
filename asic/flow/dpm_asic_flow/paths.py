@@ -92,6 +92,11 @@ class RepoPaths:
         return self.root / "build" / "chisel" / "DigitalPhaseMeterTopA"
 
     @property
+    def pad_frame_rtl_dir(self) -> Path:
+        """padframe 顶层的 Chisel 产物（`./mill emit DigitalPhaseMeterPadFrame`）。"""
+        return self.root / "build" / "chisel" / "DigitalPhaseMeterPadFrame"
+
+    @property
     def phase_meter_rtl_dir(self) -> Path:
         """PhaseMeter 硬宏的 Chisel 产物（`./mill emit PhaseMeterA`）。"""
         return self.root / "build" / "chisel" / "PhaseMeterA"

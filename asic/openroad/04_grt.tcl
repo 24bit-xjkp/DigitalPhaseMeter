@@ -26,6 +26,41 @@ set_sky130_wire_rc
 set_sky130_routing_layers
 
 log_stage "全局布线（critical_nets $GRT_CRITICAL_NETS%）"
+if {$PADFRAME} {
+    # 所有信号 pad 都使用 top_gpio_ovtv2（OUT/控制脚在 met3），pin_access
+    # 不再触发 gpiov2 的 met2 OUT 引脚上的 FlexPA/checkMetalSpacing 断言。
+    # 四边 pad 环的控制脚 tie net 在 pad 附近很密，布线后再做增量 hold 修复
+    # 会因 GRT-0232 失败；这里在全局布线前用 placement 寄生先修 hold，再
+    # 做一次全局布线。布线后只做 repair_design 的电气规则修复（不修 hold）。
+    source [file join $ASIC_DIR openroad padframe.tcl]
+    padframe_grt_pad_adjustments
+    log_stage "padframe 布线前 hold 修复"
+    estimate_parasitics -placement
+    repair_timing -hold -hold_margin $REPAIR_HOLD_MARGIN
+    detailed_placement
+    check_placement -placeable
+    pin_access
+    set grt_options [global_route_options $GRT_GUIDE]
+    lappend grt_options -allow_congestion
+    global_route {*}$grt_options
+    estimate_parasitics -global_routing
+
+    # 用 GRT 寄生做一次电气规则修复（max slew/cap/fanout）。padframe 的
+    # GRT 分支不能像默认流程那样在布线后做增量 hold 修复（会 GRT-0232），
+    # 但 repair_design 只改驱动/加 buffer，随后用 start/end_incremental 只
+    # 重布改动的 net，不会触发大规模增量布线。
+    log_stage "padframe GRT 寄生下的电气规则修复"
+    repair_design -slew_margin $SLEW_MARGIN -cap_margin $CAP_MARGIN
+    global_route -start_incremental
+    detailed_placement
+    check_placement -placeable
+    global_route -end_incremental
+    estimate_parasitics -global_routing
+
+    write_guides $GRT_GUIDE
+    write_db $GRT_DB
+    puts "阶段 4 完成（padframe：pin_access + 允许 congestion 的全局布线 + GRT 电气修复）：$GRT_DB"
+} else {
 pin_access
 prepare_timing_driven_grt
 global_route {*}[global_route_options $GRT_GUIDE]
@@ -59,3 +94,4 @@ write_guides $GRT_GUIDE
 
 write_db $GRT_DB
 puts "阶段 4 完成（全局布线）：$GRT_DB"
+}

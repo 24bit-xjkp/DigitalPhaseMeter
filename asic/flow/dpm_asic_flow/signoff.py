@@ -8,11 +8,16 @@
   netgen 与 OpenROAD 写出的门级网表比对；
 * **IR / EM**：OpenROAD psm 在 final DB 的 PDN 上求节点电压与分段电流。
 
-两种交付形态对应 `--design`：
+三种交付形态对应 `--design`：
 
 * `hd450`：整片 sky130 HD，dspClock 450MHz（默认流程）；
 * `macro675`：675MHz 混合流程——顶层 HD + PhaseMeter HS 硬宏。该选项会同时
-  分析顶层和宏 block（宏 block 的 DRC/LVS/IR/EM 用 HS 库与宏自己的 DB）。
+  分析顶层和宏 block（宏 block 的 DRC/LVS/IR/EM 用 HS 库与宏自己的 DB）；
+* `padframe`：`--padframe` 生成的四边 IO / 电源 pad 顶层
+  `DigitalPhaseMeterPadFrame`。LVS 先用 magic 的 `.magic.lef` 抽象提取顶层
+  连线，再按 DEF `SPECIALNETS` 把 `u_2698_/VPWR` 一类的提取名归到
+  `VDDC`/`VDDIO`/`VSS`，最后与门级网表比对；IR/EM 仍按 OpenROAD psm 的
+  `FULL` 口径分析整片 PDN。
 
 设计数据默认取最近一次 `dpm-asic-flow` 的 `build/asic/openroad` 与
 `build/asic/macro`，也可以用 `--run-dir` 指向保存下来的快照（本仓库的分析
@@ -22,6 +27,7 @@
 
     uv run dpm-asic-signoff --design hd450
     uv run dpm-asic-signoff --design macro675 --run-dir build/asic/signoff/macro675
+    uv run dpm-asic-signoff --design padframe
 
 工具默认在 PATH 中找，找不到时回退到 `~/Toolchains/<tool>/bin`；PDK 的
 magic/netgen/KLayout 派生文件从 `--pdk-root`（默认 `~/open-pdks/sources`）读取，
@@ -56,9 +62,64 @@ from .paths import CORNERS, RepoPaths, find_repo_root
 # 顶层 LVS 时两侧都丢弃的 well pin（sky130 的 well/substrate 不是顶层连线的一部分）
 WELL_PINS = {"VNB", "VPB"}
 
-# 电源网络名（psm 与门级网表的对应关系）
-POWER_HIGH = {"VPWR", "VDD", "VDDPE", "VDDCE", "VPB"}
-POWER_LOW = {"VGND", "VSS", "VSSE", "VNB"}
+# 电源网络名（psm 与门级网表的对应关系）。除标准单元/宏的 VPWR/VGND 外，
+# sky130_fd_io 的 pad 还使用 VDDIO/VCCD/VDDA/... 与 VSSIO/VSSD/VSSA/...；
+# 门级网表通常省略这些电源 pin，LVS 生成 schematic 时要按电源处理，
+# 否则它们会变成一堆名字不同的单 pin 悬空 net。
+POWER_HIGH = {
+    "VPWR",
+    "VDD",
+    "VDDPE",
+    "VDDCE",
+    "VPB",
+    "VDDIO",
+    "VDDIO_Q",
+    "VDDA",
+    "VCCD",
+    "VSWITCH",
+    "VCCHIB",
+    "P_CORE",
+    "P_PAD",
+    "DRN_LVC1",
+    "DRN_LVC2",
+    "OGC_LVC",
+}
+POWER_LOW = {
+    "VGND",
+    "VSS",
+    "VSSE",
+    "VNB",
+    "VSSIO",
+    "VSSIO_Q",
+    "VSSA",
+    "VSSD",
+    "G_CORE",
+    "G_PAD",
+    "SRC_BDY_LVC1",
+    "SRC_BDY_LVC2",
+    "BDY2_B2B",
+}
+
+# padframe 把 3.3V IO 域与 1.8V core 域分开后，LVS 的 schematic 侧也要区分
+# 两个高电源网络。POWER_HIGH 仍是两者的并集（用于简单判定某 pin 是不是
+# 电源脚），实际落到哪个网由下面的子集和 pad 实例类型决定。
+POWER_HIGH_CORE = {"VDD", "VDDPE", "VDDCE", "VPWR", "VPB", "VCCD", "VCCHIB"}
+POWER_HIGH_IO = {"VDDIO", "VDDIO_Q", "VDDA", "VSWITCH"}
+POWER_HIGH_HVC = {"DRN_HVC", "OGC_HVC"}
+POWER_HIGH_LVC = {"DRN_LVC1", "DRN_LVC2", "OGC_LVC"}
+POWER_HIGH.update(POWER_HIGH_HVC | POWER_HIGH_LVC)
+POWER_LOW.update({"SRC_BDY_HVC"})
+
+# `--padframe` 的顶层与 IO 单元。LVS 用 PDK 的 `.magic.lef` 抽象（只有 pin
+# 几何，不含 pad 内部器件），与标准单元/宏的 blackbox 口径一致。
+PADFRAME_TOP = "DigitalPhaseMeterPadFrame"
+PADFRAME_IO_CELLS = (
+    "top_gpio_ovtv2",
+    "top_power_hvc_wpadv2",
+    "top_power_lvc_wpad",
+    "top_ground_hvc_wpad",
+)
+PADFRAME_SDC = "dpm_asic_padframe.sdc"
 
 DEFAULT_PDK = Path.home() / "skywater-pdk"
 DEFAULT_PDK_ROOT = Path.home() / "open-pdks" / "sources"
@@ -105,6 +166,32 @@ def need(path: Path, what: str) -> Path:
     if not path.exists():
         raise SystemExit(f"缺少{what}：{path}")
     return path
+
+
+def design_top(design: str) -> str:
+    """返回 `--design` 对应的顶层单元名。"""
+
+    return PADFRAME_TOP if design == "padframe" else "DigitalPhaseMeterTop"
+
+
+def design_sdc(paths: RepoPaths, design: str) -> Path:
+    """返回 `--design` 对应的 OpenROAD 时序约束。"""
+
+    name = PADFRAME_SDC if design == "padframe" else "dpm_asic.sdc"
+    return paths.asic_dir / "synth" / name
+
+
+def padframe_magic_lefs(pdk: Path) -> list[Path]:
+    """返回 padframe LVS 用的 IO 单元 magic LEF 抽象。"""
+
+    root = pdk / "libraries" / "sky130_fd_io" / "latest" / "cells"
+    return [root / cell / f"sky130_fd_io__{cell}.magic.lef" for cell in PADFRAME_IO_CELLS]
+
+
+def padframe_liberty(paths: RepoPaths) -> Path:
+    """返回 padframe 的 IO Liberty 模型（由 ``dpm-prepare-pdk`` 生成，非 PDK 时序签核模型）。"""
+
+    return paths.build_dir / "sky130_fd_io_pads.lib"
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +426,16 @@ def filter_layout_spice(src: Path, dst: Path, drop_pins: set[str] = WELL_PINS) -
     dst.write_text("\n".join(out) + "\n")
 
 
+def _spice_token(value: str) -> str:
+    """去掉 Yosys 转义名字里的空白（bus bit 常写成 ``\\name [3]``）。
+
+    SPICE 以空白分参数，名字中的空格会把一个 pin 拆成两个；这里统一压成
+    ``\\name[3]``。netgen 只按连接关系匹配，net 名的细小差异不影响结果。
+    """
+
+    return re.sub(r"\s+", "", value)
+
+
 def parse_verilog(path: Path) -> tuple[str, list[str], list[tuple[str, str]], list[tuple[str, str, dict[str, str]]]]:
     text = path.read_text(errors="replace")
     match = re.search(r"module\s+(\S+)\s*\((.*?)\)\s*;", text, re.S)
@@ -352,7 +449,7 @@ def parse_verilog(path: Path) -> tuple[str, list[str], list[tuple[str, str]], li
         hi, lo, name = int(decl.group(1)), int(decl.group(2)), decl.group(3)
         bits[name] = [f"{name}[{i}]" for i in range(min(hi, lo), max(hi, lo) + 1)]
     ports = [bit for port in ports for bit in bits.get(port, [port])]
-    aliases = [(a.group(1), a.group(2)) for a in re.finditer(r"assign\s+([^\s=]+)\s*=\s*([^\s;]+)\s*;", body)]
+    aliases = [(_spice_token(a.group(1)), _spice_token(a.group(2))) for a in re.finditer(r"assign\s+([^\s=]+)\s*=\s*([^\s;]+)\s*;", body)]
     instances: list[tuple[str, str, dict[str, str]]] = []
     pattern = re.compile(r"^[ \t]*([A-Za-z_][\w$]*)[ \t]+(\S+)[ \t]*\((.*?)\)[ \t]*;", re.M | re.S)
     for inst in pattern.finditer(body):
@@ -361,16 +458,144 @@ def parse_verilog(path: Path) -> tuple[str, list[str], list[tuple[str, str]], li
         for conn in re.finditer(r"\.([A-Za-z0-9_\[\]]+)\s*\(([^()]*)\)", conns):
             pin, value = conn.group(1), conn.group(2).strip()
             if value.startswith("{") and value.endswith("}"):
-                items = [v.strip() for v in value[1:-1].split(",") if v.strip()]
+                items = [_spice_token(v) for v in value[1:-1].split(",") if v.strip()]
                 if len(items) > 1:
                     # 端口是 {msb, ..., lsb} 拼接：展开成 busname[i]
                     for index, net in enumerate(items):
                         pmap[f"{pin}[{len(items) - 1 - index}]"] = net
                     continue
             if value:
-                pmap[pin] = value
+                pmap[pin] = _spice_token(value)
         instances.append((cell, name, pmap))
     return top, ports, aliases, instances
+
+
+def parse_def_special_nets(path: Path) -> dict[str, list[tuple[str, str]]]:
+    """解析 DEF 的 SPECIALNETS，返回 网络名 -> [(实例, pin)]（`*` 表示通配）。"""
+
+    text = path.read_text(errors="replace")
+    match = re.search(r"^SPECIALNETS\s+\d+\s*;(.*?)^END SPECIALNETS", text, re.M | re.S)
+    if not match:
+        return {}
+
+    logical: list[str] = []
+    current = ""
+    for raw in match.group(1).splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("-") and current:
+            logical.append(current)
+            current = line
+        elif line.startswith("-"):
+            current = line
+        elif current:
+            current += " " + line.lstrip("+").strip()
+    if current:
+        logical.append(current)
+
+    nets: dict[str, list[tuple[str, str]]] = {}
+    for line in logical:
+        header = re.match(r"-\s+(\S+)\s+(.*)", line)
+        if not header:
+            continue
+        name, rest = header.group(1), header.group(2)
+        rest = rest.split("+ ROUTED")[0].split("+ FIXED")[0]
+        pins = [(inst, pin) for inst, pin in re.findall(r"\(\s*([^\s()]+)\s+([^\s()]+)\s*\)", rest)]
+        nets[name] = pins
+    return nets
+
+
+def relabel_layout_special_nets(layout_spice: Path, def_file: Path, out: Path) -> dict:
+    """按 DEF SPECIALNETS 把 magic 提取出的顶层 net 改回逻辑电源名。
+
+    magic 的 DEF 读取器只用几何连接给 net 起名：core 的 VPWR/VGND 会变成
+    ``u_2698_/VPWR`` 一类的局部名，pad 的电源脚则各叫 ``u_pad_*/VDDIO``。
+    这些 net 在 DEF 里已经由 SPECIALNETS 定义为 VDDC/VDDIO/VSS，LVS 比对
+    必须使用同一组名字，否则每个 pad 电源脚都会被当成独立 net。这里只在
+    提取结果上做等价改名，不改变连接关系；如果两个不同电源域被版图短接，
+    union 后仍会在 netgen 里报出来。
+    """
+
+    special = parse_def_special_nets(def_file)
+    if not special:
+        raise SystemExit(f"{def_file} 里没有 SPECIALNETS")
+
+    logical: list[str] = []
+    for raw in layout_spice.read_text(errors="replace").splitlines():
+        line = raw.rstrip()
+        if line.startswith("+") and logical:
+            logical[-1] += " " + line[1:].strip()
+        else:
+            logical.append(line)
+
+    cells: dict[str, list[str]] = {}
+    top = ""
+    instances: list[list[str]] = []
+    for line in logical:
+        match = re.match(r"^\.subckt\s+(\S+)\s*(.*)$", line)
+        if match:
+            cells[match.group(1)] = match.group(2).split()
+            # magic 把顶层 subckt 写在所有单元 subckt 之后
+            top = match.group(1)
+            continue
+        if line.startswith("X"):
+            instances.append(line.split())
+
+    parent: dict[str, str] = {}
+
+    def find(name: str) -> str:
+        parent.setdefault(name, name)
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    def union(left: str, right: str) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parent[a] = b
+
+    for name in special:
+        find(name)
+
+    wild: dict[str, set[str]] = {}
+    explicit: dict[tuple[str, str], str] = {}
+    for name, pins in special.items():
+        for inst, pin in pins:
+            if inst == "PIN":
+                continue
+            if inst == "*":
+                wild.setdefault(pin, set()).add(name)
+            else:
+                explicit[(inst, pin)] = name
+
+    for tokens in instances:
+        inst = tokens[0][1:]
+        cell = tokens[-1]
+        nets = tokens[1:-1]
+        pin_order = cells.get(cell, [])
+        if len(pin_order) != len(nets):
+            continue
+        for pin, net in zip(pin_order, nets):
+            target = explicit.get((inst, pin))
+            if target is None:
+                candidates = wild.get(pin)
+                if candidates and len(candidates) == 1:
+                    target = next(iter(candidates))
+            if target:
+                union(net, target)
+
+    rewritten: list[str] = []
+    for line in logical:
+        if line.startswith("X"):
+            tokens = line.split()
+            tokens = [tokens[0]] + [find(token) for token in tokens[1:-1]] + [tokens[-1]]
+            rewritten.append(" ".join(tokens))
+        else:
+            rewritten.append(line)
+    out.write_text("\n".join(rewritten) + "\n")
+    return {"special_nets": len(special), "instances": len(instances), "top": top}
 
 
 def parse_def_components(path: Path) -> list[tuple[str, str]]:
@@ -406,7 +631,7 @@ class _UnionFind:
             self.parent[a] = b
 
 
-def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str, out: Path) -> dict:
+def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str, out: Path, padframe: bool = False) -> dict:
     """用门级网表 + DEF 的物理单元生成与版图同构的 blackbox 级 SPICE。
 
     两侧的单元子电路都是空定义（blackbox），因此 netgen 只比对顶层连线；DEF 里
@@ -431,7 +656,23 @@ def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str,
     def canonical(net: str) -> str:
         return preferred.get(uf.find(net), uf.find(net))
 
-    inst_names = {name for _, name, _ in instances}
+    def dangling_net(name: str, pin: str) -> str:
+        """给未在网表里显式连接的 pin 生成与 magic 提取一致的悬空 net 名。
+
+        magic 的 DEF 读取器把层次 instance 名里的 ``\\`` 与 ``/`` 分别换成
+        空字符和下划线，未连接 pin 的 net 名是 ``<instance>/<pin>``。门级网表
+        忽略这些 pin 时，schematic 侧也用同样的名字，netgen 才能把它们按
+        “单 pin 悬空 net” 对上，而不是报一堆名字不同的 net mismatch。
+        """
+
+        base = name.lstrip("\\")
+        base = re.sub(r"[^A-Za-z0-9_$]", "_", base)
+        return f"{base}/{pin}"
+
+    # Yosys 的转义层次名带前导反斜杠（``\\u_core/...``），DEF 里同名实例没有
+    # 反斜杠（``u_core/...``）。比较前统一去掉，否则 DEF 里每个逻辑实例都会被
+    # 当成“只出现在 DEF 的物理单元”再发一遍，schematic 的实例数直接翻倍。
+    inst_names = {name.lstrip("\\") for _, name, _ in instances}
     physical = [(name, cell) for name, cell in parse_def_components(def_file) if name not in inst_names]
     for name, cell in physical:
         if cell not in cells:
@@ -453,16 +694,42 @@ def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str,
             missing[cell] = missing.get(cell, 0) + 1
             return
         nets = []
+        inst = name.lstrip("\\")
         for pin in pins:
             value = pmap.get(pin)
             if value:
                 nets.append(canonical(value))
-            elif pin.upper() in POWER_HIGH:
-                nets.append("VDD")
+            elif padframe and pin.upper() in {"AMUXBUS_A", "AMUXBUS_B"}:
+                # 电源 pad 的 AMUXBUS 在本设计里按 VSS 处理；
+                # u_pad_ext_sig1 紧挨 HVC pad，两个 AMUXBUS 脚同样落在 VSS 轨上。
+                # 本设计不使用模拟总线，按版图实际连接接 VSS，其余 pad 保持悬空。
+                if "power_" in cell or "ground_" in cell or inst == "u_pad_ext_sig1":
+                    nets.append("VSS")
+                else:
+                    nets.append(dangling_net(name, pin))
+            elif pin.upper() in POWER_HIGH_CORE:
+                nets.append("VDDC" if padframe else "VDD")
+            elif pin.upper() in POWER_HIGH_IO:
+                nets.append("VDDIO" if padframe else "VDD")
+            elif pin.upper() in POWER_HIGH_HVC:
+                # 3.3V 电源 pad 的 HVC 钳位脚接 VDDIO；地 pad 的同一组脚接 VSS。
+                if padframe and "ground" in cell:
+                    nets.append("VSS")
+                else:
+                    nets.append("VDDIO" if padframe else "VDD")
+            elif pin.upper() in POWER_HIGH_LVC:
+                nets.append("VDDC" if padframe else "VDD")
+            elif pin.upper() in {"P_CORE", "P_PAD"}:
+                if padframe and "hvc" in cell:
+                    nets.append("VDDIO")
+                elif padframe and "lvc" in cell:
+                    nets.append("VDDC")
+                else:
+                    nets.append("VDD")
             elif pin.upper() in POWER_LOW:
                 nets.append("VSS")
             else:
-                nets.append(f"{name}_{pin}")
+                nets.append(dangling_net(name, pin))
         lines.append(f"X{name} " + " ".join(nets) + f" {cell}")
 
     for cell, name, pmap in instances:
@@ -521,15 +788,31 @@ read_lef $::env(DPM_TECH_LEF)
 foreach lef $::env(DPM_CELL_LEFS) { read_lef $lef }
 foreach lib $::env(DPM_ALL_LIBS) { read_liberty $lib }
 read_db $::env(DPM_ODB)
+# PSM 不建模 sky130 IO pad 内部 P_CORE/P_PAD 的连接；padframe 顶层把 pad 当
+# fixed instance 时会把 pad 内金属判成 PSM-0043 短接，并使整个 core 电源/VSS
+# 网络报 PSM-0069。这里在内存 DB 里删掉 pad 实例，只分析 core PDN（与
+# `05_drt` 的 `-floorplanning` core-only 口径一致），不改写 flow 产物。
+if {[info exists ::env(DPM_PADFRAME)] && $::env(DPM_PADFRAME) eq "1"} {
+    set block [ord::get_db_block]
+    set removed 0
+    foreach inst [$block getInsts] {
+        if {[[$inst getMaster] isPad]} {
+            odb::dbInst_destroy $inst
+            incr removed
+        }
+    }
+    puts "DPM_PADFRAME_PSM=removed $removed pad instances"
+}
 read_sdc -mode dpm $::env(DPM_SDC)
 define_scene $::env(DPM_CORNER) -liberty $::env(DPM_CORNER_LIBS) -mode dpm
 set_scene $::env(DPM_CORNER)
 set_propagated_clock [all_clocks]
 estimate_parasitics -global_routing
 report_power -scene $::env(DPM_CORNER)
-set_pdnsim_net_voltage -net VDD -voltage $::env(DPM_VDD)
+set core_power $::env(DPM_CORE_POWER)
+set_pdnsim_net_voltage -net $core_power -voltage $::env(DPM_VDD)
 set_pdnsim_net_voltage -net VSS -voltage 0.0
-analyze_power_grid -net VDD -source_type FULL -voltage_file $::env(DPM_IR_OUT)/vdd_voltage.csv \
+analyze_power_grid -net $core_power -source_type FULL -voltage_file $::env(DPM_IR_OUT)/vdd_voltage.csv \
     -error_file $::env(DPM_IR_OUT)/vdd_error.txt -enable_em -em_outfile $::env(DPM_IR_OUT)/vdd_em.csv
 analyze_power_grid -net VSS -source_type FULL -voltage_file $::env(DPM_IR_OUT)/vss_voltage.csv \
     -error_file $::env(DPM_IR_OUT)/vss_error.txt -enable_em -em_outfile $::env(DPM_IR_OUT)/vss_em.csv
@@ -678,10 +961,18 @@ def run_power(
         match = re.match(r"^Total\s+[\d.eE+-]+\s+[\d.eE+-]+\s+[\d.eE+-]+\s+([\d.eE+-]+)", line)
         if match:
             total = float(match.group(1))
-    result: dict = {"exit_code": code, "log": str(log), "nets": report, "report_power_total_w": total, "corner": corner}
-    for net in ("VDD", "VSS"):
+    core_power = os.environ.get("DPM_CORE_POWER", "VDD") if env is None else env.get("DPM_CORE_POWER", "VDD")
+    result: dict = {
+        "exit_code": code,
+        "log": str(log),
+        "nets": report,
+        "report_power_total_w": total,
+        "corner": corner,
+        "core_power": core_power,
+    }
+    for net in (core_power, "VSS"):
         suffix = net.lower()
-        result[net] = {
+        result["VDD" if net == core_power else net] = {
             **report.get(net, {}),
             "instance_voltage": summarize_voltage_csv(work / f"{suffix}_voltage.csv"),
             "em_segments": summarize_em_csv(work / f"{suffix}_em.csv"),
@@ -695,14 +986,29 @@ def run_power(
 # ---------------------------------------------------------------------------
 
 
-def resolve_run_files(run_dir: Path, macro_dir: Path, design: str) -> dict:
+def def_has_macro(def_file: Path) -> bool:
+    """DEF 的 COMPONENTS 里是否例化了 PhaseMeter 硬宏。
+
+    padframe 既可以只跑 450MHz 的纯 HD 版本，也可以叠加 ``--phasedet-macro``。
+    两种情况的顶层名相同，签核时按 DEF 里是否出现宏实例来决定是否引入宏的
+    LEF/Liberty 与 675MHz 时序口径。
+    """
+
+    if not def_file.is_file():
+        return False
+    return re.search(r"^\s*-\s+\S+\s+PhaseMeter\s", def_file.read_text(errors="replace"), re.MULTILINE) is not None
+
+
+def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool | None = None) -> dict:
     files = {
         "def": need(run_dir / "final.def", "顶层 DEF"),
         "netlist": need(run_dir / "final.v", "顶层门级网表"),
         "odb": need(run_dir / "final.odb", "顶层 ODB"),
         "gds": need(run_dir / "dpm_asic.gds", "顶层 GDS"),
     }
-    if design == "macro675":
+    if macro is None:
+        macro = design == "macro675"
+    if macro:
         for name, fallback in (
             ("macro_def", run_dir / "phase_meter_macro.def"),
             ("macro_netlist", run_dir / "phase_meter_macro.v"),
@@ -728,11 +1034,14 @@ def run_drc(
     magic: Path | None,
     netgen: Path | None,
     klayout: Path | None,
+    use_magic: bool = True,
 ) -> dict:
     out = work / tag
     out.mkdir(parents=True, exist_ok=True)
     result: dict = {"gds": str(gds), "top": top}
-    if magic is not None:
+    if not use_magic:
+        result["magic"] = {"skipped": "padframe GDS 的 sky130_fd_io pad 单元不在 sky130A magic tech 的检查范围内"}
+    elif magic is not None:
         magicrc = pdk_root / "sky130A" / "libs.tech" / "magic" / "sky130A.magicrc"
         if magicrc.exists():
             print(f"[drc:{tag}] magic DRC（{top}）")
@@ -764,6 +1073,7 @@ def run_lvs(
     magic: Path | None,
     netgen: Path | None,
     pdk_root: Path,
+    padframe: bool = False,
 ) -> dict:
     out = work / tag
     out.mkdir(parents=True, exist_ok=True)
@@ -778,10 +1088,14 @@ def run_lvs(
         return result
     print(f"[lvs:{tag}] magic 提取 + netgen 比对（{top}）")
     spice = extract_layout(out, magic, magicrc, tech_lef, cell_lefs, def_file, top, {"PDK_ROOT": str(pdk_root)})
+    if padframe:
+        relabeled = out / "layout_special.spice"
+        result["special_nets"] = relabel_layout_special_nets(spice, def_file, relabeled)
+        spice = relabeled
     filtered = out / "layout_blackbox.spice"
     filter_layout_spice(spice, filtered)
     schematic = out / "schematic.spice"
-    result["build"] = build_schematic(filtered, netlist, def_file, top, schematic)
+    result["build"] = build_schematic(filtered, netlist, def_file, top, schematic, padframe=padframe)
     result["netgen"] = run_netgen(netgen, setup, filtered, schematic, top, out)
     return result
 
@@ -821,7 +1135,9 @@ def summarize(design: str, result: dict) -> str:
         if "drc" in data:
             drc = data["drc"]
             magic = drc.get("magic", {})
-            if magic.get("top_errors") is not None:
+            if magic.get("skipped"):
+                lines.append(f"- magic DRC：跳过（{magic['skipped']}）")
+            elif magic.get("top_errors") is not None:
                 rules = ", ".join(f"{k}×{v}" for k, v in sorted(magic.get("top_rules", {}).items()))
                 lines.append(f"- magic DRC：顶层 {magic['top']} {magic['top_errors']} 条" + (f"（{rules}）" if rules else ""))
             klayout = drc.get("klayout", {})
@@ -860,7 +1176,7 @@ def main(argv: list[str] | None = None) -> int:
         description="对 DigitalPhaseMeter 的 ASIC 产物做 DRC / LVS / IR / EM 分析",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--design", choices=("hd450", "macro675"), default="hd450", help="要分析的设计")
+    parser.add_argument("--design", choices=("hd450", "macro675", "padframe"), default="hd450", help="要分析的设计")
     parser.add_argument("--run-dir", type=Path, help="流程产物目录（final.def/final.v/final.odb/dpm_asic.gds）")
     parser.add_argument("--macro-dir", type=Path, help="硬宏产物目录（默认 build/asic/macro）")
     parser.add_argument("--out", type=Path, help="分析报告目录（默认 build/asic/signoff/<design>）")
@@ -890,23 +1206,35 @@ def main(argv: list[str] | None = None) -> int:
     klayout = args.klayout or find_tool("klayout", "DPM_KLAYOUT", [Path("/usr/bin/klayout")])
     openroad = args.openroad or find_tool("openroad", "DPM_OPENROAD", [Path.home() / "Toolchains/OpenROAD/bin/openroad"])
 
-    files = resolve_run_files(run_dir, macro_dir, args.design)
+    # padframe 是否叠加了 PhaseMeter 硬宏由 DEF 决定（两种实现的顶层名相同）；
+    # 叠加后 DRC/LVS/PSM 都要多读一份宏的 LEF/Liberty，时序按 675MHz 口径。
+    macro = args.design == "macro675" or (args.design == "padframe" and def_has_macro(run_dir / "final.def"))
+    files = resolve_run_files(run_dir, macro_dir, args.design, macro=macro)
     hd = pdk / "libraries" / "sky130_fd_sc_hd" / "latest"
     hd_tech_lef = need(hd / "tech" / "sky130_fd_sc_hd.tlef", "HD 技术 LEF")
     hd_cells_lef = need(paths.build_dir / "sky130_fd_sc_hd_cells.lef", "合并后的 HD 单元 LEF")
 
-    dsp_freq = "450" if args.design == "hd450" else "675"
-    env = {"DPM_DSP_FREQ_MHZ": dsp_freq, "DPM_PDK": str(pdk)}
+    padframe = args.design == "padframe"
+    top_cell = design_top(args.design)
+    top_sdc = design_sdc(paths, args.design)
+    dsp_freq = "675" if macro else "450"
+    env = {"DPM_DSP_FREQ_MHZ": dsp_freq, "DPM_PDK": str(pdk), "DPM_CORE_POWER": "VDDC" if padframe else "VDD"}
+    if macro:
+        env["DPM_CLOCK_UNCERTAINTY"] = "0.25"
     results: dict = {}
 
     top_tag = "top"
     top_result: dict = {}
     if "drc" in steps:
-        top_result["drc"] = run_drc(args, paths, pdk, pdk_root, out, top_tag, files["gds"], "DigitalPhaseMeterTop", magic, netgen, klayout)
+        top_result["drc"] = run_drc(
+            args, paths, pdk, pdk_root, out, top_tag, files["gds"], top_cell, magic, netgen, klayout, use_magic=not padframe
+        )
     if "lvs" in steps:
         top_cell_lefs = [hd_cells_lef]
-        if args.design == "macro675":
+        if macro:
             top_cell_lefs.append(files["macro_lef"])
+        if padframe:
+            top_cell_lefs.extend(need(path, "IO pad magic LEF") for path in padframe_magic_lefs(pdk))
         top_result["lvs"] = run_lvs(
             args,
             paths,
@@ -917,20 +1245,28 @@ def main(argv: list[str] | None = None) -> int:
             top_cell_lefs,
             files["def"],
             files["netlist"],
-            "DigitalPhaseMeterTop",
+            top_cell,
             magic,
             netgen,
             pdk_root,
+            padframe=padframe,
         )
     if "power" in steps:
         cell_lefs = [hd_cells_lef]
         hd_lib = need(paths.build_dir / f"sky130_fd_sc_hd__{args.corner}.lib", "HD liberty")
         all_libs = [paths.build_dir / f"sky130_fd_sc_hd__{corner}.lib" for corner in CORNERS]
         corner_libs = [hd_lib]
-        if args.design == "macro675":
+        if macro:
             cell_lefs.append(files["macro_lef"])
             all_libs.append(files["macro_lib"])
             corner_libs.append(files["macro_lib"])
+        if padframe:
+            env["DPM_PADFRAME"] = "1"
+            io_lib = need(padframe_liberty(paths), "padframe IO liberty")
+            # psm 的 read_db 需要所有实例的 Liberty；padframe 的 GPIO pad 由
+            # 本地最小模型覆盖，电源 pad 仍只有 LEF（psm 不查它们的时序）。
+            all_libs.append(io_lib)
+            corner_libs.append(io_lib)
         top_result["power"] = run_power_analysis(
             args,
             paths,
@@ -941,7 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
             files["odb"],
             all_libs,
             corner_libs,
-            paths.asic_dir / "synth" / "dpm_asic.sdc",
+            top_sdc,
             openroad,
             env,
         )

@@ -17,6 +17,11 @@
   文件头写入从 HS 技术 LEF 摘出的 ``SITE unit`` / ``SITE unitdbl``。OpenROAD 只读
   HD 的技术 LEF（布线层与轨道以 HD 为准），HS 单元 LEF 需要的 site 定义因此单独
   带过来；两份技术 LEF 的层名相同，不需要也不能同时读入。
+* padframe 模式下另生成 ``sky130_fd_io_pads.lib``（IO 最小 Liberty：从
+  ``sky130_fd_io`` 的单元 LEF 读引脚名/方向/面积，组合弧是固定占位值，
+  PAD->IN/IN_H、OUT->PAD，只让顶层 ``p_*`` 端口上的时钟与 IO delay 能穿过 pad，
+  不是时序签核模型）、OpenROAD 专用的 OVTV2/HVC 派生 LEF 与电源 pad 的 Yosys
+  blackbox。
 
 HS 单元的 site 是 ``unit``（0.48 x 3.33um），HD 是 ``unithd``（0.46 x 2.72um）；
 两者的行高/行宽与金属轨道间距都不同，不能在同一套标准单元行网格里混排。流程把
@@ -45,6 +50,345 @@ LIBRARIES = (HD, HS)
 # sky130 HD 里需要补天线属性的单元。
 DIODE = "sky130_fd_sc_hd__diode_2"
 
+# Padframe 的 3.3V 电源 pad 用 top_power_hvc_wpadv2：vendor PDK 只提供
+# GDS 与 magic LEF，没有普通 LEF。magic LEF 的几何与 GDS 一致（v1 LEF 的
+# P_CORE 形状不同，不能直接改名复用），这里把它改成 CLASS PAD 后给
+# OpenROAD 摆放与 KLayout 合 GDS。
+HVC_PAD_CELL = "sky130_fd_io__top_power_hvc_wpadv2"
+HVC_PAD_DIR = "top_power_hvc_wpadv2"
+HVC_PAD_LEF = f"{HVC_PAD_CELL}.lef"
+LVC_PAD_CELL = "sky130_fd_io__top_power_lvc_wpad"
+GND_PAD_CELL = "sky130_fd_io__top_ground_hvc_wpad"
+POWER_PAD_CELLS = (HVC_PAD_CELL, LVC_PAD_CELL, GND_PAD_CELL)
+# Yosys 侧只需要模块名的空壳（电源 pad 没有逻辑端口）；和派生 LEF 一起写到
+# build/asic，仓库里不再保留手写的 padframe Verilog。
+POWER_BLACKBOXES = "padframe_power_blackboxes.v"
+
+# Padframe 的信号 pad 用 top_gpio_ovtv2。OpenROAD 26Q4 的 FlexPA 在
+# 同一条 pad 行上同时访问多个 OVTV2 控制/OUT 引脚时，会在
+# checkMetalSpacing 的 boost 几何 overlay 里触发 libc++ 排序断言；这些引脚
+# 的原生 LEF 是贯穿 pad 的 0.3um 宽长条，控制脚全部变成信号后访问点过多。
+# 这里生成一份只用于 OpenROAD 的派生 LEF：把信号脚收窄到 pad 朝向 core 的
+# 边界处 1um 高的小 patch。patch 完全落在真实 GDS 金属内，布线仍接到真实
+# pad 金属；GDS/DRC/LVS 继续用 PDK 原始 LEF/GDS，不受影响。
+GPIO_PAD_CELL = "sky130_fd_io__top_gpio_ovtv2"
+GPIO_PAD_DIR = "top_gpio_ovtv2"
+GPIO_PAD_LEF = f"{GPIO_PAD_CELL}.lef"
+
+# Padframe 的 STA Liberty。sky130_fd_io 没有时序模型，这里从单元 LEF 生成一份
+# 最小 Liberty：引脚名/方向/面积取自 LEF，组合弧与电容是固定的占位值，只让
+# 顶层 p_* 端口上的 create_clock / set_input_delay / set_output_delay 能穿过
+# pad；版图、DRC、LVS 仍以 PDK 的 LEF/GDS 为准。padframe 只用 OVTV2，GPV2 一起
+# 生成以便换 pad 类型时不用再改流程。
+IO_PAD_LIB = "sky130_fd_io_pads.lib"
+IO_PAD_CELLS = (GPIO_PAD_CELL, "sky130_fd_io__top_gpiov2")
+# 建模的组合弧：本单元的输出脚 -> 关心的输入脚。PAD 是 inout，由 OUT 驱动。
+# 值仅为占位（无真实时序数据），用于让 IO delay 约束能穿过 pad。
+_IO_TIMING_ARCS = {
+    "IN": ("PAD", "0.2, 0.3, 0.6"),
+    "IN_H": ("PAD", "0.2, 0.3, 0.6"),
+    "PAD": ("OUT", "0.4, 0.6, 1.0"),
+}
+_IO_PAD_TEMPLATE = "dpm_pad_template"
+
+# 这些引脚不参与 pin-access 简化：键合焊盘、ESD/AMUX 无源脚与电源/地。
+# TIE_HI_ESD/TIE_LO_ESD 不在这里：padframe 用它们给 VDDIO 域的控制脚提供
+# 高/低电平，必须和普通信号脚一样收成 core 侧 patch；保留原生长条会把这两个
+# 局部 net 引到 pad 边缘的 GRT keepout 里，导致全局布线拥塞（GRT-0116）。
+_GPIO_PAD_KEEP_PINS = {
+    "PAD",
+    "PAD_A_ESD_0_H",
+    "PAD_A_ESD_1_H",
+    "PAD_A_NOESD_H",
+    "AMUXBUS_A",
+    "AMUXBUS_B",
+    "VCCD",
+    "VCCHIB",
+    "VDDA",
+    "VDDIO",
+    "VDDIO_Q",
+    "VSSA",
+    "VSSD",
+    "VSSIO",
+    "VSSIO_Q",
+    "VSWITCH",
+}
+
+
+def _collapse_gpio_pin_ports(text: str) -> str:
+    """把 OVTV2 信号引脚的 met3 PORT 收成靠 core 侧的一小块 patch。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = re.match(r"^  PIN\s+(\S+)\s*$", line)
+        if not match:
+            out.append(line)
+            index += 1
+            continue
+
+        name = match.group(1)
+        block: list[str] = [line]
+        index += 1
+        while index < len(lines):
+            block.append(lines[index])
+            if lines[index].strip() == f"END {name}":
+                index += 1
+                break
+            index += 1
+        else:
+            raise AssertionError(f"LEF 里 PIN {name} 没有闭合")
+
+        if name in _GPIO_PAD_KEEP_PINS:
+            out.extend(block)
+            continue
+
+        layer = ""
+        rects: list[tuple[float, float, float, float]] = []
+        for entry in block:
+            layer_match = re.match(r"^\s*LAYER\s+(\S+)\s*;", entry)
+            if layer_match:
+                layer = layer_match.group(1)
+                continue
+            rect_match = re.match(r"^\s*RECT\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*;", entry)
+            if rect_match and layer == "met3":
+                rects.append(tuple(float(value) for value in rect_match.groups()))
+        if not rects:
+            out.extend(block)
+            continue
+
+        # 取最低的一条 met3 矩形；原生 OVTV2 的控制脚都从 pad 边界 y=0 起，
+        # 旋转 R180 后正好贴着 core 一侧。patch 高度最多 1um。
+        x1, y1, x2, y2 = min(rects, key=lambda rect: (rect[1], -(rect[3] - rect[1])))
+        patch_y1 = y1
+        patch_y2 = min(y1 + 1.0, y2)
+        if patch_y2 - patch_y1 < 0.2:
+            patch_y2 = y2
+
+        # 去掉原 PORT 块，在 END <pin> 前插入单个 patch。
+        new_block: list[str] = []
+        cursor = 0
+        while cursor < len(block):
+            entry = block[cursor]
+            if re.match(r"^\s*PORT\s*$", entry):
+                cursor += 1
+                while cursor < len(block) and not re.match(r"^\s*END\s*$", block[cursor]):
+                    cursor += 1
+                cursor += 1
+                continue
+            if entry.strip() == f"END {name}":
+                new_block.extend(
+                    [
+                        "    PORT",
+                        "      LAYER met3 ;",
+                        f"        RECT {x1:.6f} {patch_y1:.6f} {x2:.6f} {patch_y2:.6f} ;",
+                        "    END",
+                    ]
+                )
+            new_block.append(entry)
+            cursor += 1
+        out.extend(new_block)
+
+    return "\n".join(out) + "\n"
+
+
+def lef_macro_pins(path: Path) -> tuple[float, list[tuple[str, str]]]:
+    """读出 LEF MACRO 的面积与 ``(引脚名, 方向)`` 列表，方向取自 ``DIRECTION``。
+
+    只解析 IO pad 需要的两项：``SIZE`` 与每个 ``PIN`` 块里的 ``DIRECTION``；
+    ``PORT`` 几何不读，版图仍用 PDK 原始 LEF。
+    """
+    area = 0.0
+    pins: list[tuple[str, str]] = []
+    current: str | None = None
+    for line in path.read_text(errors="replace").splitlines():
+        stripped = line.strip()
+        size = re.match(r"^SIZE\s+([\d.]+)\s+BY\s+([\d.]+)", stripped)
+        if size:
+            area = float(size.group(1)) * float(size.group(2))
+            continue
+        pin = re.match(r"^PIN\s+(\S+)$", stripped)
+        if pin:
+            current = pin.group(1)
+            continue
+        if current is None:
+            continue
+        direction = re.match(r"^DIRECTION\s+(INPUT|OUTPUT|INOUT)\s*;", stripped)
+        if direction:
+            pins.append((current, direction.group(1).lower()))
+        elif stripped == f"END {current}":
+            current = None
+    assert pins and area > 0.0, f"{path} 里没有可用的 MACRO SIZE/PIN DIRECTION"
+    return area, pins
+
+
+def _group_bus_pins(
+    pins: Iterable[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, list[tuple[int, str]]]]]:
+    """把 ``NAME[i]`` 形式的 LEF 引脚整理成 Liberty ``bus``。
+
+    只有位号从 0 连续、方向一致的分组才作为 bus 输出；否则退回单 bit 引脚，
+    避免总线语义和 LEF 对不上。返回 ``(标量引脚, 总线列表)``。
+    """
+    scalars: list[tuple[str, str]] = []
+    buses: dict[str, list[tuple[int, str]]] = {}
+    for name, direction in pins:
+        match = re.match(r"^([A-Za-z_]\w*)\[(\d+)\]$", name)
+        if match:
+            buses.setdefault(match.group(1), []).append((int(match.group(2)), direction))
+        else:
+            scalars.append((name, direction))
+
+    groups: list[tuple[str, str, list[tuple[int, str]]]] = []
+    for bus_name, members in buses.items():
+        members.sort(key=lambda item: item[0], reverse=True)
+        directions = {direction for _, direction in members}
+        if len(directions) == 1 and len(members) == members[0][0] + 1:
+            groups.append((bus_name, directions.pop(), members))
+        else:
+            scalars.extend((f"{bus_name}[{bit}]", direction) for bit, direction in members)
+    return scalars, groups
+
+
+def _liberty_pin(name: str, direction: str) -> list[str]:
+    """生成单个标量引脚的 Liberty 块；PAD 带 0.5pF 负载，输入脚带 0.01pF 电容。"""
+    lines = [f"    pin ({name}) {{", f"      direction : {direction};"]
+    if direction == "input":
+        lines.append("      capacitance : 0.01;")
+    elif name == "PAD":
+        lines.append("      capacitance : 0.50;")
+
+    arc = _IO_TIMING_ARCS.get(name)
+    if arc:
+        related_pin, transition = arc
+        if direction == "output":
+            lines.append('      function : "PAD";')
+        lines += [
+            "      timing () {",
+            f'        related_pin : "{related_pin}";',
+            "        timing_sense : positive_unate;",
+            "        timing_type : combinational;",
+            f'        cell_rise ({_IO_PAD_TEMPLATE}) {{ values ("1.0, 1.1, 1.4"); }}',
+            f'        cell_fall ({_IO_PAD_TEMPLATE}) {{ values ("1.0, 1.1, 1.4"); }}',
+            f'        rise_transition ({_IO_PAD_TEMPLATE}) {{ values ("{transition}"); }}',
+            f'        fall_transition ({_IO_PAD_TEMPLATE}) {{ values ("{transition}"); }}',
+            "      }",
+        ]
+    lines.append("    }")
+    return lines
+
+
+def padframe_io_liberty(pdk: Path) -> str:
+    """从 PDK 的 sky130_fd_io LEF 生成 padframe 的 STA Liberty 文本。"""
+    cells_root = Path(pdk) / "libraries" / "sky130_fd_io" / "latest" / "cells"
+    parsed: list[tuple[str, float, list[tuple[str, str]]]] = []
+    for cell in IO_PAD_CELLS:
+        # sky130_fd_io__top_gpio_ovtv2 -> cells/top_gpio_ovtv2/<cell>.lef
+        directory = cell.split("__", 1)[-1]
+        src = cells_root / directory / f"{cell}.lef"
+        assert src.is_file(), f"PDK 文件不存在：{src}（用 --pdk 或 DPM_PDK 指定 skywater-pdk 根目录）"
+        area, pins = lef_macro_pins(src)
+        parsed.append((cell, area, pins))
+
+    widths = sorted(
+        {len(members) for _, _, pins in parsed for _, _, members in _group_bus_pins(pins)[1]},
+        reverse=True,
+    )
+
+    lines = [
+        "/* 由 dpm-prepare-pdk 从 PDK sky130_fd_io 的 LEF 生成，勿手工修改。",
+        " * 只模型 PAD->IN / PAD->IN_H 与 OUT->PAD 两条组合弧；引脚方向与面积取自",
+        " * LEF，弧值仅为占位。版图、DRC、LVS 仍以 PDK 的 LEF/GDS 为准。 */",
+        "library (dpm_io_pads) {",
+        "  delay_model : table_lookup;",
+        '  time_unit : "1ns";',
+        '  voltage_unit : "1V";',
+        '  current_unit : "1mA";',
+        "  capacitive_load_unit (1, pf);",
+        "  nominal_voltage : 1.8;",
+        f"  lu_table_template ({_IO_PAD_TEMPLATE}) {{",
+        "    variable_1 : total_output_net_capacitance;",
+        '    index_1 ("0.01, 0.05, 0.20");',
+        "  }",
+    ]
+    for width in widths:
+        bit_high = width - 1
+        lines += [
+            f"  type (dpm_bus{width}) {{",
+            "    base_type : array;",
+            "    data_type : bit;",
+            f"    bit_width : {width};",
+            f"    bit_from : {bit_high};",
+            "    bit_to : 0;",
+            "    downto : true;",
+            "  }",
+        ]
+
+    for cell, area, pins in parsed:
+        scalars, buses = _group_bus_pins(pins)
+        lines += [f'  cell ("{cell}") {{', f"    area : {area:.2f};"]
+        for name, direction in scalars:
+            lines += _liberty_pin(name, direction)
+        for bus_name, direction, members in buses:
+            lines += [
+                f"    bus ({bus_name}) {{",
+                f"      bus_type : dpm_bus{len(members)};",
+                f"      direction : {direction};",
+            ]
+            for bit, _ in members:
+                if direction == "input":
+                    lines.append(f"      pin ({bus_name}[{bit}]) {{ capacitance : 0.01; }}")
+                else:
+                    lines.append(f"      pin ({bus_name}[{bit}]) {{ }}")
+            lines.append("    }")
+        lines.append("  }")
+
+    lines += ["}", ""]
+    return "\n".join(lines)
+
+
+def prepare_padframe_io(pdk: Path, build_dir: Path) -> Path:
+    """生成 padframe 需要的 IO 派生 LEF 与 STA Liberty，返回 HVC 3.3V 电源 pad 的 LEF。"""
+    pdk = Path(pdk).expanduser().resolve()
+    build_dir = Path(build_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    cells = pdk / "libraries" / "sky130_fd_io" / "latest" / "cells"
+    src = cells / HVC_PAD_DIR / f"{HVC_PAD_CELL}.magic.lef"
+    assert src.is_file(), f"PDK 文件不存在：{src}（用 --pdk 或 DPM_PDK 指定 skywater-pdk 根目录）"
+    text = src.read_text(errors="replace")
+    text = text.replace("  CLASS BLOCK ;", "  CLASS PAD ;", 1)
+    dst = build_dir / HVC_PAD_LEF
+    dst.write_text(text)
+
+    gpio_src = cells / GPIO_PAD_DIR / f"{GPIO_PAD_CELL}.lef"
+    assert gpio_src.is_file(), f"PDK 文件不存在：{gpio_src}（用 --pdk 或 DPM_PDK 指定 skywater-pdk 根目录）"
+    (build_dir / GPIO_PAD_LEF).write_text(_collapse_gpio_pin_ports(gpio_src.read_text(errors="replace")), encoding="utf-8")
+
+    # STA 用的 IO Liberty：sky130_fd_io 只有 LEF/GDS，没有时序模型，这里从 LEF
+    # 生成一份最小模型，供 padframe 顶层的时钟/IO delay 约束穿过 pad。
+    (build_dir / IO_PAD_LIB).write_text(padframe_io_liberty(pdk), encoding="utf-8")
+
+    # 电源/地 pad 在 Chisel 里没有逻辑端口，Yosys 只需要知道模块名；真实引脚由
+    # OpenROAD 从 LEF 链接。空壳是构建产物，随派生 LEF 一起生成，仓库里不再有
+    # 手写的 padframe Verilog。
+    blackboxes = [
+        "// 由 dpm-prepare-pdk 生成：padframe 电源/地 pad 的 Yosys blackbox 声明。",
+        "// 这三个单元没有逻辑端口，只有版图上的电源/地引脚；OpenROAD 从 LEF 链接。",
+        "",
+    ]
+    for cell in POWER_PAD_CELLS:
+        blackboxes += [f"(* blackbox *)", f"module {cell} ();", "endmodule", ""]
+    (build_dir / POWER_BLACKBOXES).write_text("\n".join(blackboxes), encoding="utf-8")
+    return dst
+
+
+def _link(src: Path, dst: Path) -> None:
+    if dst.is_symlink() or dst.exists():
+        dst.unlink()
+    dst.symlink_to(src)
+
+
 # 已知版图缺陷、应在综合库里排除的 HD 单元：
 # sky130_fd_sc_hd__a2111oi_0 的 PDK GDS 有 licon.8a（poly contact 覆盖不足），
 # magic 会报、KLayout 不报；open_pdks 已修订该单元版图，但本仓库的 PDK 快照
@@ -70,12 +414,6 @@ class PreparedPdk:
     hs_cells_lef: Path
     hs_removed_cells: int
     hs_merged_macros: int
-
-
-def _link(src: Path, dst: Path) -> None:
-    if dst.is_symlink() or dst.exists():
-        dst.unlink()
-    dst.symlink_to(src)
 
 
 def macro_block(path: Path) -> tuple[str, str]:

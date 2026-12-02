@@ -259,7 +259,14 @@ proc macro_top_place {} {
     # 过高报 MPL-0040；4um 可以收敛，且 PDN-0110 为 0。12/10/8/6um 虽能摆
     # 但分别出现 4/26/10/61 条 PDN-0110，2um 会报 PDN-0233。
     set target_util [env_float DPM_MACRO_TARGET_UTIL 0.78]
-    set min_channel [env_float DPM_MACRO_MIN_CHANNEL 4.0]
+    # padframe 的 core 边界内有 2..6um 宽的 VDDC/VSS core ring；宏离边界
+    # 4um 会压到 ring 上。padframe + 硬宏时默认 channel 加到 8um，普通宏
+    # 模式仍用实测收敛的 4um。
+    set default_channel 4.0
+    if {$::PADFRAME} {
+        set default_channel 8.0
+    }
+    set min_channel [env_float DPM_MACRO_MIN_CHANNEL $default_channel]
     if {$target_util <= 0.0 || $target_util >= 1.0} {
         error "DPM_MACRO_TARGET_UTIL 必须在 (0,1)，收到 $target_util"
     }

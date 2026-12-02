@@ -26,6 +26,69 @@ set PDK_LIB [file join $PDK libraries sky130_fd_sc_hd latest]
 
 set TECH_LEF [file join $BUILD sky130_fd_sc_hd.tlef]
 set CELL_LEF [file join $BUILD sky130_fd_sc_hd_cells.lef]
+
+# Padframe 模式（DPM_PADFRAME=1，由 `dpm-asic-flow --padframe` 导出）：综合顶层是
+# Chisel 生成的 DigitalPhaseMeterPadFrame，11 个信号 pad 与 3 个电源/地 pad 分到
+# die 的四边。padframe 与 core 在 Yosys 里一起综合，OpenROAD 直接读展开后的单层
+# 网表；所有信号 pad 统一用 gpio_ovtv2（3.3V VDDIO + 1.8V VCCD 双电源，控制脚在
+# met3），电源 pad 用 HVC 3.3V、LVC 1.8V 和 HVC 地。
+set PADFRAME 0
+if {[info exists ::env(DPM_PADFRAME)] && [string trim $::env(DPM_PADFRAME)] eq "1"} {
+    set PADFRAME 1
+}
+set IO_PDK_LIB [file join $PDK libraries sky130_fd_io latest]
+# top_power_hvc_wpadv2 在 vendor PDK 里只有 GDS/magic LEF、没有普通 LEF；
+# dpm-asic-flow 会从 top_power_hvc_wpad.magic.lef 派生一份 CLASS PAD 的 LEF
+# 写到 build/asic。
+set IO_HVC_LEF [file join $BUILD sky130_fd_io__top_power_hvc_wpadv2.lef]
+# OVTV2 的控制/OUT 引脚在原生 LEF 里是贯穿 pad 的长条；多个 pad 的控制脚同时
+# 变成信号后，OpenROAD 26Q4 FlexPA 会触发 boost 几何 overlay 的排序断言。
+# dpm-asic-flow 生成一份只把信号脚收成 1um patch 的派生 LEF 给 OpenROAD 布局
+# 布线；GDS/DRC/LVS 仍用 PDK 原始 LEF/GDS。
+set IO_OVTV2_LEF [file join $BUILD sky130_fd_io__top_gpio_ovtv2.lef]
+set IO_LEFS [list \
+    $IO_OVTV2_LEF \
+    $IO_HVC_LEF \
+    [file join $IO_PDK_LIB cells top_power_lvc_wpad sky130_fd_io__top_power_lvc_wpad.lef] \
+    [file join $IO_PDK_LIB cells top_ground_hvc_wpad sky130_fd_io__top_ground_hvc_wpad.lef]]
+set PADFRAME_TOP DigitalPhaseMeterPadFrame
+# pad 环：14 个 pad 分到 die 的四边。每个 entry 是
+#   {side name master width domain}
+# side 取 south/north/east/west；domain 决定这个 pad 接哪些电源域：
+#   io    = VDDIO(3.3V) + VDDC(1.8V) + VSS，所有 OVTV2 信号 pad 都是这个；
+#   vddio = 只接 3.3V 域（HVC 电源 pad），vddc 只接 1.8V 域（LVC 电源 pad），
+#   vss   只接地（HVC 地 pad）。
+# 电源 pad 放在南、北两边；11 个信号 pad 按 3/4/2/2 分到南/北/东/西。
+# 6um 间距让 pad 单元 GDS 在边界处伸出的 nwell/hvi/nsdm/m5 图形满足
+# 1.27/0.7/0.38/1.6um 规则（140um 间距时这些图形只有 0.3um 间隔，会产生
+# 75 条 KLayout DRC），同时给 pad 之间的电源 strap 留出空间。
+set PAD_RING {
+    {south u_pad_vss      sky130_fd_io__top_ground_hvc_wpad   75  vss}
+    {south u_pad_vddio    sky130_fd_io__top_power_hvc_wpadv2  75  vddio}
+    {south u_pad_ext_sig1 sky130_fd_io__top_gpio_ovtv2        140 io}
+    {south u_pad_ext_sig2 sky130_fd_io__top_gpio_ovtv2        140 io}
+    {south u_pad_clock    sky130_fd_io__top_gpio_ovtv2        140 io}
+    {north u_pad_vddc     sky130_fd_io__top_power_lvc_wpad    75  vddc}
+    {north u_pad_resetn   sky130_fd_io__top_gpio_ovtv2        140 io}
+    {north u_pad_dsp_clock sky130_fd_io__top_gpio_ovtv2       140 io}
+    {north u_pad_uart_rx  sky130_fd_io__top_gpio_ovtv2        140 io}
+    {north u_pad_uart_tx  sky130_fd_io__top_gpio_ovtv2        140 io}
+    {east  u_pad_int_sig1 sky130_fd_io__top_gpio_ovtv2        140 io}
+    {east  u_pad_int_sig2 sky130_fd_io__top_gpio_ovtv2        140 io}
+    {west  u_pad_src_locked sky130_fd_io__top_gpio_ovtv2      140 io}
+    {west  u_pad_interrupt  sky130_fd_io__top_gpio_ovtv2      140 io}
+}
+set PAD_DEPTH 200.0
+# pad 之间的间距（um）：必须 >= 6，见上面的 DRC 说明。
+set PAD_GAP 6.0
+# 南/北行两端到 die 边缘的余量。
+set PAD_ROW_MARGIN 4.0
+# 东/西行的第一/最后一个 pad 到相邻南/北行的间距：4um 时角上会出现
+# dnwell.2；6um 才能让四个角干净。
+set PAD_CORNER_GAP 20.0
+# pad 区与 core 之间的空区（放 VDDIO 环、pad->core strap 和 core PDN 环）。
+set PAD_CORE_GAP 40.0
+
 # 硬宏模式（DPM_PHASEDET_MACRO=1，由 `dpm-asic-flow --phasedet-macro` 导出）：
 # PhaseMeter 是一个独立的 HS block，顶层只读它的 LEF 抽象与接口 Liberty 模型，
 # 不再读 HS 标准单元库、也不把 HS 单元摊进顶层。宏的构建产物由
@@ -45,27 +108,45 @@ set MACRO_DESIGN PhaseMeter
 # 也是 450MHz setup 的最慢 corner；tt/ff 覆盖 typical/fast 与 hold 检查。
 # 三个 corner 的库由 `dpm-asic-flow synth` 调用 `dpm-prepare-pdk` 准备（默认全部三个）；
 # 单独跑 OpenROAD 阶段时若缺库，下面有 file exists 检查给出明确错误。
-# 顶层始终只读 HD 库；硬宏模式下再加一份宏的接口 Liberty 模型。
+# IO pad 的最小 Liberty 由 `dpm-prepare-pdk` 从 PDK 的 sky130_fd_io LEF 生成。
+set IO_LIB [file join $BUILD sky130_fd_io_pads.lib]
 set SS_LIB [file join $BUILD sky130_fd_sc_hd__ss_100C_1v60.lib]
 set TT_LIB [file join $BUILD sky130_fd_sc_hd__tt_025C_1v80.lib]
 set FF_LIB [file join $BUILD sky130_fd_sc_hd__ff_100C_1v95.lib]
+# 顶层始终读 HD 库；硬宏模式再加宏的接口 Liberty，padframe 再加 OVTV2 pad
+# 的最小 Liberty 模型（PAD->IN / OUT->PAD 组合弧，三个 corner 共用；电源 pad
+# 没有时序弧，仍只从 LEF 链接）。padframe + 硬宏两种模式可以叠加，下面的
+# 列表按需追加，不再二选一。
+set SS_LIBS [list $SS_LIB]
+set TT_LIBS [list $TT_LIB]
+set FF_LIBS [list $FF_LIB]
+set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB]
 if {$MACRO_MODE} {
-    set SS_LIBS [list $SS_LIB $MACRO_LIB]
-    set TT_LIBS [list $TT_LIB $MACRO_LIB]
-    set FF_LIBS [list $FF_LIB $MACRO_LIB]
-    set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB $MACRO_LIB]
-} else {
-    set SS_LIBS [list $SS_LIB]
-    set TT_LIBS [list $TT_LIB]
-    set FF_LIBS [list $FF_LIB]
-    set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB]
+    lappend SS_LIBS $MACRO_LIB
+    lappend TT_LIBS $MACRO_LIB
+    lappend FF_LIBS $MACRO_LIB
+    lappend ALL_LIBS $MACRO_LIB
+}
+if {$PADFRAME} {
+    lappend SS_LIBS $IO_LIB
+    lappend TT_LIBS $IO_LIB
+    lappend FF_LIBS $IO_LIB
+    lappend ALL_LIBS $IO_LIB
 }
 set MCMM_SCENES {ss tt ff}
 set PRIMARY_SCENE ss
 # 三个 scene 共用一个 SDC mode：约束只读一次，set_scene 切场景时都生效
 set SDC_MODE dpm
 set NETLIST  [file join $BUILD synth dpm_asic_synth.v]
-set SDC      [file join $ASIC_DIR synth dpm_asic.sdc]
+# padframe 模式的顶层端口是 pad 的 PAD 引脚；IO pad 用 dpm-prepare-pdk 生成的
+# build/asic/sky130_fd_io_pads.lib 最小 Liberty 模型，因此 SDC 把时钟和
+# input/output delay 直接放在顶层 p_* 端口上。wrapper 里不再手插 clkbuf/buf，
+# 时钟树和输入/输出修复交给 OpenROAD。
+if {$PADFRAME} {
+    set SDC [file join $ASIC_DIR synth dpm_asic_padframe.sdc]
+} else {
+    set SDC [file join $ASIC_DIR synth dpm_asic.sdc]
+}
 
 set FLOORPLAN_DB  [file join $OR_BUILD 01_floorplan.odb]
 set FLOORPLAN_DEF [file join $OR_BUILD 01_floorplan.def]
@@ -120,6 +201,13 @@ proc env_float {name default} {
 # 设计 / 工艺参数
 # ---------------------------------------------------------------------------
 set DESIGN      DigitalPhaseMeterTop
+# 核心 1.8V 电源网络名。普通 HD/宏流程沿用 VDD；padframe 把 core 与 3.3V
+# pad 域分开，core 用 VDDC，pad IO 域用 VDDIO。
+set CORE_POWER VDD
+if {$PADFRAME} {
+    set DESIGN $PADFRAME_TOP
+    set CORE_POWER VDDC
+}
 set SITE        unithd
 # initialize_floorplan 的 -utilization 单位是百分比：60 即 0.6
 set UTILIZATION 60
@@ -155,6 +243,7 @@ set TIMING_DRIVEN_REPAIR [env_flag  DPM_TIMING_DRIVEN_REPAIR 0]
 set VIRTUAL_CTS          [env_flag  DPM_VIRTUAL_CTS 1]
 set VIRTUAL_CTS_MAX_SKEW [env_float DPM_VIRTUAL_CTS_MAX_SKEW 0.05]
 set GRT_CRITICAL_NETS    [env_int   DPM_GRT_CRITICAL_NETS 20]
+set GRT_CONGESTION_ITERS [env_int   DPM_GRT_CONGESTION_ITERS 100]
 set USEFUL_SKEW          [env_flag  DPM_USEFUL_SKEW 0]
 set REPAIR_SETUP_MARGIN  [env_float DPM_REPAIR_SETUP_MARGIN 1.0]
 set REPAIR_HOLD_MARGIN   [env_float DPM_REPAIR_HOLD_MARGIN 0.05]
@@ -334,7 +423,7 @@ proc repair_timing_options {} {
 # 时序驱动的全局布线选项。critical_nets_percentage > 0 时，GRT 会把最差 slack
 # 的这部分 net 优先于拥塞优化；调用前需要先做一次 placement 寄生估计。
 proc global_route_options {guide_file {verbose 0}} {
-    set opts [list -guide_file $guide_file -congestion_iterations 100]
+    set opts [list -guide_file $guide_file -congestion_iterations $::GRT_CONGESTION_ITERS]
     if {$::GRT_CRITICAL_NETS > 0} {
         lappend opts -critical_nets_percentage $::GRT_CRITICAL_NETS
     }
@@ -403,7 +492,15 @@ proc set_sky130_routing_layers {} {
     set_routing_layers -signal $::SIGNAL_LAYERS -clock $::CLOCK_LAYERS
     # 硬宏占掉 core 一角后剩余 L 形区域更紧，40% adjustment 会让 GRT 报
     # GRT-0116 拥塞；宏模式降到 0.2。
-    set adjustment [expr {$::MACRO_MODE ? 0.2 : 0.4}]
+    # padframe 的 pad 行占掉 die 底部、core 上方还有大片空白，但信号从 pad 到
+    # core 的扇入区较窄；降低 adjustment 给全局布线更多 met1-met5 容量。
+    if {$::PADFRAME} {
+        set adjustment 0.2
+    } elseif {$::MACRO_MODE} {
+        set adjustment 0.2
+    } else {
+        set adjustment 0.4
+    }
     foreach layer {met1 met2 met3 met4 met5} {
         set_global_routing_layer_adjustment $layer $adjustment
     }

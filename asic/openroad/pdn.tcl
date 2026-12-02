@@ -3,18 +3,25 @@
 # 标准单元区域的供电网格：met1 follow-pin + met4 / met5 条带，met1-met4、
 # met4-met5 之间打孔连接；硬宏模式下再加一个 macro grid（见文件末尾）。
 
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDD$} -power
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDDPE$}
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {^VDDCE$}
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {VPWR}
-add_global_connection -net {VDD} -inst_pattern {.*} -pin_pattern {VPB}
+add_global_connection -net $CORE_POWER -inst_pattern {.*} -pin_pattern {^VDD$} -power
+add_global_connection -net $CORE_POWER -inst_pattern {.*} -pin_pattern {^VDDPE$}
+add_global_connection -net $CORE_POWER -inst_pattern {.*} -pin_pattern {^VDDCE$}
+add_global_connection -net $CORE_POWER -inst_pattern {.*} -pin_pattern {VPWR}
+add_global_connection -net $CORE_POWER -inst_pattern {.*} -pin_pattern {VPB}
 add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {^VSS$} -ground
 add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {^VSSE$}
 add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {VGND}
 add_global_connection -net {VSS} -inst_pattern {.*} -pin_pattern {VNB}
+if {$PADFRAME} {
+    padframe_global_connect
+}
 global_connect
+if {$PADFRAME} {
+    # 让首尾相接的 pad 信号/电源总线按版图接触关系互连（AMUXBUS/ESD 等）。
+    connect_by_abutment
+}
 
-set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
+set_voltage_domain -name {CORE} -power $CORE_POWER -ground {VSS}
 
 
 define_pdn_grid -name {grid} -voltage_domains {CORE}
@@ -30,6 +37,15 @@ if {$::MACRO_MODE} {
 add_pdn_stripe -grid {grid} -layer {met5} -width {1.600} -pitch {27.200} -offset $MET5_OFFSET
 add_pdn_connect -grid {grid} -layers {met1 met4}
 add_pdn_connect -grid {grid} -layers {met4 met5}
+if {$PADFRAME} {
+    # padframe 模式下核心在 pad 行上方；这个环给核心供电。-connect_to_pads
+    # 只连正好对上的 pad 电源引脚；电源 pad 到 core ring 的横向 strap、以及
+    # ring 到 core met4 stripe 的桥都由 padframe.tcl 的
+    # padframe_pad_to_core_straps 显式补（pdngen 不会跨过 ring 与 stripe 的间隙）。
+    add_pdn_ring -grid {grid} -layers {met4 met5} -widths {1.6 1.6} \
+                 -spacings {1.6 1.6} -core_offsets {2 2 2 2} \
+                 -connect_to_pads -connect_to_pad_layers {met4 met5}
+}
 
 # 硬宏模式：在 PhaseMeter 宏边界上建一个 macro PDN grid。宏的 met5 电源引脚
 # （write_abstract_lef 导出的 VDD/VSS）与顶层 met4/met5 条带不在同一位置，由

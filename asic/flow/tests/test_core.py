@@ -14,6 +14,7 @@ from dpm_asic_flow.cli import (
     main,
     read_dsp_freq_mhz,
     rewrite_macro_instance,
+    run_gds,
     write_macro_filelist,
     write_synth_filelist,
 )
@@ -55,6 +56,8 @@ FLOW_ENV_KEYS = (
     "DPM_DSP_FREQ_MHZ",
     "DPM_CLOCK_UNCERTAINTY",
     "DPM_CORNER",
+    "DPM_PADFRAME",
+    "DPM_GRT_CONGESTION_ITERS",
 )
 
 
@@ -222,6 +225,104 @@ def test_prepare_builds_derived_files(tmp_path: Path) -> None:
     assert (build / f"sky130_fd_sc_hs__{CORNER}.lib").is_symlink()
 
 
+def test_prepare_padframe_io_derives_hvc_and_ovtv2_lefs(tmp_path: Path) -> None:
+    cells = tmp_path / "skywater-pdk/libraries/sky130_fd_io/latest/cells"
+    src = cells / "top_power_hvc_wpadv2"
+    src.mkdir(parents=True)
+    (src / "sky130_fd_io__top_power_hvc_wpadv2.magic.lef").write_text(
+        "MACRO sky130_fd_io__top_power_hvc_wpadv2\n  CLASS BLOCK ;\nEND sky130_fd_io__top_power_hvc_wpadv2\n",
+        encoding="utf-8",
+    )
+    gpio = cells / "top_gpio_ovtv2"
+    gpio.mkdir(parents=True)
+    (gpio / "sky130_fd_io__top_gpio_ovtv2.lef").write_text(
+        """MACRO sky130_fd_io__top_gpio_ovtv2
+  SIZE 140 BY 200 ;
+  PIN ENABLE_H
+    DIRECTION INPUT ;
+    PORT
+      LAYER met3 ;
+        RECT 22.135000 0.000000 22.465000 31.675000 ;
+    END
+  END ENABLE_H
+  PIN TIE_HI_ESD
+    DIRECTION OUTPUT ;
+    PORT
+      LAYER met3 ;
+        RECT 129.975000 0.000000 130.305000 61.465000 ;
+    END
+  END TIE_HI_ESD
+  PIN PAD
+    DIRECTION INOUT ;
+    PORT
+      LAYER met5 ;
+        RECT 40.095000 132.705000 63.135000 147.730000 ;
+    END
+  END PAD
+  PIN IN
+    DIRECTION OUTPUT ;
+  END IN
+  PIN OUT
+    DIRECTION INPUT ;
+  END OUT
+  PIN DM[2]
+    DIRECTION INPUT ;
+  END DM[2]
+  PIN DM[1]
+    DIRECTION INPUT ;
+  END DM[1]
+  PIN DM[0]
+    DIRECTION INPUT ;
+  END DM[0]
+END sky130_fd_io__top_gpio_ovtv2
+""",
+        encoding="utf-8",
+    )
+    gpiov2 = cells / "top_gpiov2"
+    gpiov2.mkdir(parents=True)
+    (gpiov2 / "sky130_fd_io__top_gpiov2.lef").write_text(
+        """MACRO sky130_fd_io__top_gpiov2
+  SIZE 80 BY 200 ;
+  PIN IB_MODE_SEL
+    DIRECTION INPUT ;
+  END IB_MODE_SEL
+END sky130_fd_io__top_gpiov2
+""",
+        encoding="utf-8",
+    )
+    build = tmp_path / "build/asic"
+    lef = prepare_pdk.prepare_padframe_io(tmp_path / "skywater-pdk", build)
+    assert lef == build / "sky130_fd_io__top_power_hvc_wpadv2.lef"
+    text = lef.read_text(encoding="utf-8")
+    assert "CLASS PAD ;" in text
+    assert "CLASS BLOCK" not in text
+
+    gpio_lef = build / "sky130_fd_io__top_gpio_ovtv2.lef"
+    gpio_text = gpio_lef.read_text(encoding="utf-8")
+    assert "RECT 22.135000 0.000000 22.465000 1.000000 ;" in gpio_text
+    assert "RECT 129.975000 0.000000 130.305000 1.000000 ;" in gpio_text
+    assert "RECT 40.095000 132.705000 63.135000 147.730000 ;" in gpio_text
+    assert "31.675000" not in gpio_text
+    assert "61.465000" not in gpio_text
+
+    # IO Liberty 从同一个 LEF 派生：面积、引脚方向、总线与两条组合弧
+    io_lib = (build / "sky130_fd_io_pads.lib").read_text(encoding="utf-8")
+    assert 'cell ("sky130_fd_io__top_gpio_ovtv2")' in io_lib
+    assert 'cell ("sky130_fd_io__top_gpiov2")' in io_lib
+    assert "area : 28000.00;" in io_lib and "area : 16000.00;" in io_lib
+    assert "pin (ENABLE_H) {\n      direction : input;" in io_lib
+    assert 'pin (IN) {\n      direction : output;\n      function : "PAD";' in io_lib
+    assert 'related_pin : "PAD";' in io_lib and 'related_pin : "OUT";' in io_lib
+    assert "bus (DM) {" in io_lib and "bus_type : dpm_bus3;" in io_lib
+    assert "pin (IB_MODE_SEL) {" in io_lib
+
+    blackboxes = build / "padframe_power_blackboxes.v"
+    blackbox_text = blackboxes.read_text(encoding="utf-8")
+    for cell in ("top_power_hvc_wpadv2", "top_power_lvc_wpad", "top_ground_hvc_wpad"):
+        assert f"module sky130_fd_io__{cell} ();" in blackbox_text
+    assert blackbox_text.count("(* blackbox *)") == 3
+
+
 def test_prepare_many_prepares_each_corner_once(tmp_path: Path) -> None:
     pdk = make_pdk(tmp_path)
     build = tmp_path / "build" / "asic"
@@ -254,7 +355,8 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.macro_density == 0.58
     assert args.macro_abc_target_scale == 1.7
     assert args.place_density == 0.60
-    assert args.sdc == Path("asic/synth/dpm_asic.sdc")
+    assert args.sdc is None
+    assert args.padframe is False
     assert args.phasedet_macro is False
     assert args.retime is False
     assert args.timing_driven_place is False
@@ -430,6 +532,58 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert "DPM_RESYNTH_TEMP" not in os.environ
 
 
+def test_apply_options_padframe_sdc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    clear_flow_env(monkeypatch)
+    apply_options(build_parser().parse_args(["--padframe"]), RepoPaths(tmp_path))
+    assert os.environ["DPM_PADFRAME"] == "1"
+    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic_padframe.sdc").resolve())
+
+    # 显式 --sdc 优先于 padframe 的默认 SDC
+    apply_options(
+        build_parser().parse_args(["--padframe", "--sdc", str(tmp_path / "custom.sdc")]),
+        RepoPaths(tmp_path),
+    )
+    assert os.environ["DPM_SDC"] == str((tmp_path / "custom.sdc").resolve())
+
+
+def test_run_gds_padframe_uses_ovtv2_and_io_cells_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from dpm_asic_flow import cli
+
+    paths = RepoPaths(tmp_path)
+    paths.openroad_dir.mkdir(parents=True, exist_ok=True)
+    (paths.openroad_dir / "final.def").write_text("", encoding="utf-8")
+
+    # 只验证命令拼装，不启动 KLayout；把 stream/模式判断替换成记录器。
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(cli, "macro_mode", lambda: False)
+    monkeypatch.setattr(cli, "padframe_mode", lambda: True)
+    captured: list[list[str]] = []
+
+    def fake_stream(command: list[str], cwd: Path) -> None:
+        captured.append(command)
+
+    monkeypatch.setattr(cli, "stream", fake_stream)
+    run_gds(paths, tmp_path / "skywater-pdk")
+
+    assert len(captured) == 1
+    command = captured[0]
+    assert "--io-lef" in command
+    assert any("top_gpio_ovtv2" in item for item in command)
+    assert any("top_power_hvc_wpadv2" in item for item in command)
+    io_root = tmp_path / "skywater-pdk/libraries/sky130_fd_io/latest/cells"
+    assert str(io_root) in command
+    assert command.count("--cells-dir") == 2
+
+    # padframe + 硬宏：IO pad、宏 LEF/GDS 与 HD/IO 两个单元目录都要带上
+    monkeypatch.setattr(cli, "macro_mode", lambda: True)
+    run_gds(paths, tmp_path / "skywater-pdk")
+    command = captured[-1]
+    assert "--io-lef" in command
+    assert "--macro-lef" in command
+    assert "--macro-gds" in command
+    assert command.count("--cells-dir") == 2
+
+
 def test_apply_options_macro_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     clear_flow_env(monkeypatch)
     pdk, freq = apply_options(build_parser().parse_args(["--phasedet-macro"]), RepoPaths(tmp_path))
@@ -484,6 +638,18 @@ def test_apply_options_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     with pytest.raises(AssertionError, match="phasedet-macro"):
         apply_options(build_parser().parse_args(["--phasedet-macro", "--retime"]), paths)
 
+    # padframe 可以叠加硬宏：675MHz 默认频点/uncertainty 仍由 --phasedet-macro
+    # 提供，SDC 仍选 padframe 版本（顶层端口是 p_*）。
+    monkeypatch.delenv("DPM_DSP_FREQ_MHZ", raising=False)
+    monkeypatch.delenv("DPM_CLOCK_UNCERTAINTY", raising=False)
+    monkeypatch.delenv("DPM_SDC", raising=False)
+    _, freq = apply_options(build_parser().parse_args(["--padframe", "--phasedet-macro"]), paths)
+    assert freq == 675.0
+    assert os.environ["DPM_PADFRAME"] == "1"
+    assert os.environ["DPM_PHASEDET_MACRO"] == "1"
+    assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.25"
+    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic_padframe.sdc").resolve())
+
 
 def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     clear_flow_env(monkeypatch)
@@ -510,6 +676,7 @@ def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, t
 def test_repo_paths_macro_layout(tmp_path: Path) -> None:
     paths = RepoPaths(tmp_path)
     assert paths.macro_dir == tmp_path / "build" / "asic" / "macro"
+    assert paths.pad_frame_rtl_dir == tmp_path / "build" / "chisel" / "DigitalPhaseMeterPadFrame"
     assert paths.phase_meter_rtl_dir == tmp_path / "build" / "chisel" / "PhaseMeterA"
 
 
@@ -567,6 +734,23 @@ def test_write_synth_filelist_uses_paths_relative_to_the_filelist(tmp_path: Path
     assert text.splitlines() == [
         "../../chisel/DigitalPhaseMeterTopA/A.sv",
         "../../chisel/DigitalPhaseMeterTopA/sub/C.sv",
+    ]
+
+
+def test_write_synth_filelist_padframe_uses_padframe_rtl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    paths = RepoPaths(root)
+    monkeypatch.setenv("DPM_PADFRAME", "1")
+    rtl = paths.pad_frame_rtl_dir
+    rtl.mkdir(parents=True)
+    (rtl / "filelist.f").write_text("DigitalPhaseMeterPadFrame.sv\nverification/assert/B.sv\nDigitalPhaseMeterTop.sv\n", encoding="utf-8")
+    paths.synth_dir.mkdir(parents=True)
+
+    text = write_synth_filelist(paths).read_text(encoding="utf-8")
+
+    assert text.splitlines() == [
+        "../../chisel/DigitalPhaseMeterPadFrame/DigitalPhaseMeterPadFrame.sv",
+        "../../chisel/DigitalPhaseMeterPadFrame/DigitalPhaseMeterTop.sv",
     ]
 
 

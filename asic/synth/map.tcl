@@ -16,8 +16,17 @@ if {[info exists ::env(DPM_PHASEDET_MACRO)] && [string trim $::env(DPM_PHASEDET_
 set HD_SYNTH_LIB build/asic/sky130_fd_sc_hd__ss_100C_1v60_synth.lib
 set HD_CONSTR    asic/synth/abc.constr
 
+# 当前综合顶层：普通流程是 DigitalPhaseMeterTop；--padframe 的 padframe+core
+# 一起综合后顶层是 DigitalPhaseMeterPadFrame。ABC 分域脚本也按这个名字选择顶层。
+set top_design DigitalPhaseMeterTop
+if {[info exists ::env(DPM_PADFRAME)] && [string trim $::env(DPM_PADFRAME)] eq "1"} {
+    set top_design DigitalPhaseMeterPadFrame
+}
+
 if {$macro_mode} {
     puts "==> PhaseMeter：HS 硬宏（顶层 HD，PhaseMeter 转 blackbox）"
+} elseif {$top_design eq "DigitalPhaseMeterPadFrame"} {
+    puts "==> 整片 sky130 HD（padframe + core 一起综合，顶层 $top_design）"
 } else {
     puts "==> 整片 sky130 HD（含 PhaseMeter）"
 }
@@ -27,7 +36,10 @@ if {$macro_mode} {
 if {$macro_mode} {
     yosys "select PhaseMeter$*"
     yosys "blackbox"
-    yosys "select DigitalPhaseMeterTop"
+    # 顶层可能是 DigitalPhaseMeterTop，也可能是 --padframe 的
+    # DigitalPhaseMeterPadFrame（padframe + core 已展平）；两种模式都要把选择
+    # 放回顶层，后续 clockgate/ABC 才只映射顶层 HD 逻辑。
+    yosys "select $top_design"
 }
 
 # 自动时钟门控（ASIC 低功耗）：ICG 类型从 liberty 的
@@ -53,6 +65,8 @@ if {$macro_mode} {
 
 # ABC：硬宏模式下 PhaseMeter 已经是 blackbox，只映射顶层（50MHz 域），
 # 目标 20000ps；默认模式按模块边界分别指定目标周期，逻辑在 abc_targets.tcl。
+# padframe 的顶层是 DigitalPhaseMeterPadFrame，同样只把 50MHz 顶层和 PhaseMeter
+# 分开映射。
 if {$macro_mode} {
     yosys "abc -liberty $HD_SYNTH_LIB -constr $HD_CONSTR -D 20000"
 } else {

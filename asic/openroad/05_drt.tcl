@@ -33,6 +33,10 @@ set_sky130_routing_layers
 
 if {$REPAIR_HOLD_MARGIN <= 0.0} {
     puts "==> DPM_REPAIR_HOLD_MARGIN=0，跳过 antenna 后的 hold 二次修复"
+} elseif {$PADFRAME} {
+    # padframe 的 hold 已在 04_grt 的全局布线前修复；这里不再做增量 GRT
+    # （四边 pad 环的控制脚 tie net 会在 pad 附近产生残余拥塞，触发 GRT-0232）。
+    puts "==> padframe：hold 已在全局布线前修复，跳过 05 的二次修复"
 } else {
     log_stage "antenna 后 hold 二次修复（margin $REPAIR_HOLD_MARGIN ns）"
     estimate_parasitics -global_routing
@@ -72,26 +76,46 @@ filler_placement $FILLER_CELLS
 check_placement -placeable
 
 # 最终 PDN 连通性检查：宏的 met5 电源引脚由 pdn.tcl 的 macro grid 连接，
-# 这里确认 VDD/VSS 在填充单元之后仍然是一个连通网络（不要求所有端子都被
+# 这里确认核心电源/VSS 在填充单元之后仍然是一个连通网络（不要求所有端子都被
 # 显式打孔，宏/标准单元的电源引脚已由 global_connect 关联）。
-log_stage "PDN 连通性检查"
-foreach net {VDD VSS} {
-    check_power_grid -net $net -dont_require_terminals
-}
-
 if {$MACRO_MODE} {
     # 最终布线后再确认宏仍是 FIRM、没有被单元压住（宏内部由宏自己的流程签核）
     source [file join $ASIC_DIR openroad macro_top.tcl]
     macro_top_check_placement
 }
 
+log_stage "写出最终 DEF / DB / 网表"
 write_def $FINAL_DEF
 write_db $FINAL_DB
-
 # 最终门级网表：保留综合阶段的可读信号名与布局/CTS/修复插入的单元名，
 # 去掉 filler/tapcell 等纯物理单元。网表是布局布线后的真实连接关系，
 # 可与 dpm_asic_synth.v 按信号名对照。
-log_stage "写出最终门级网表"
 write_verilog -remove_cells $PHYSICAL_CELLS $FINAL_NETLIST
 puts "最终网表：$FINAL_NETLIST（已去掉 filler/tapcell）"
+
+# 最终 PDN 连通性检查放在写文件之后：padframe 的检查需要在内存里删掉 pad
+# 实例（PSM 不建模旋转 pad 内部金属），删完就不再回写文件。
+log_stage "PDN 连通性检查"
+if {$PADFRAME} {
+    # 四边 pad 环的量产检查口径与 signoff 一致：删掉 pad 实例，只检查
+    # core ring + stripe + pad strap 是否连通。pad 内部 P_CORE/P_PAD 的
+    # 连接不在 PSM 模型里，带 pad 检查会产生 PSM-0043/0069 误报。
+    set block [ord::get_db_block]
+    set removed 0
+    foreach inst [$block getInsts] {
+        if {[[$inst getMaster] isPad]} {
+            odb::dbInst_destroy $inst
+            incr removed
+        }
+    }
+    puts "==> padframe PDN 自检：删除 $removed 个 pad 实例后检查 core PDN"
+    foreach net [list $CORE_POWER VSS] {
+        check_power_grid -net $net -floorplanning -dont_require_terminals
+    }
+} else {
+    foreach net [list $CORE_POWER VSS] {
+        check_power_grid -net $net -dont_require_terminals
+    }
+}
+
 puts "阶段 5 完成（详细布线）：$FINAL_DEF / $FINAL_DB / $FINAL_NETLIST"

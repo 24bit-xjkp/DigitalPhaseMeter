@@ -11,10 +11,22 @@
     uv run dpm-asic-flow route           # 详细布线 + antenna 后 hold 修复 + 填充 + 最终报告
     uv run dpm-asic-flow gds             # 从 final.def 导出 GDS（需要 KLayout Python 模块）
 
+``--padframe`` 是实验性的四边 padframe：11 个信号 pad 全部用 OVTV2，另有
+3.3V HVC / 1.8V LVC / 共用 VSS 三个电源 pad，按 南/北/东/西 分到 die 四边，
+顶层是 Chisel 生成的 ``DigitalPhaseMeterPadFrame``（``./mill emit
+DigitalPhaseMeterPadFrame``）。padframe 和 core 由 ``synth_padframe.ys`` 一起
+综合，不再依赖手写 wrapper Verilog；pad 控制脚写成 0/1，经 ``hilomap`` 和
+OpenROAD ``repair_tie_fanout`` 接 tie cell。OVTV2 的控制脚在 met3，P&R 用
+收窄了信号脚 patch 的派生 LEF 避开 OpenROAD 26Q4 ``pin_access`` 的 FlexPA
+断言；该模式可完整跑到详细布线与 GDS，见 ``asic/README.md`` 的「Padframe 模式」。
+
 ``--phasedet-macro`` 是 675MHz 的默认流程，把 PhaseMeter 做成 sky130 HS 硬宏：PhaseMeter 先用
 ``./mill emit PhaseMeterA`` + ``asic/synth/synth_macro.ys`` 单独综合，再在
 ``asic/openroad/macro/`` 里按 HS 的 unit site/轨道完成 floorplan、CTS、布线与 DRC；
 顶层 HD 网表把 PhaseMeter 当 blackbox，只读宏的 LEF 抽象与接口 Liberty 模型。
+``--padframe --phasedet-macro`` 把两者叠加：四边 pad 环里的 DigitalPhaseMeterTop
+仍按 675MHz 混合流程实现（PhaseMeter 是 HS 硬宏，其余 HD），宏由 RTLMP 摆进
+padframe 的 core，电源经 macro grid 接到 VDDC/VSS。
 
 工艺库、利用率、布局密度、SDC 与 PnR 调优项见 ``uv run dpm-asic-flow --help``；
 默认值由 :class:`argparse.ArgumentDefaultsHelpFormatter` 打印。开关项统一用
@@ -64,7 +76,7 @@ import sys
 from pathlib import Path
 
 from .paths import CORNERS, DEFAULT_PDK, STAGES, RepoPaths, find_repo_root
-from .prepare_pdk import prepare_many
+from .prepare_pdk import prepare_many, prepare_padframe_io
 
 # dspClock 的默认目标频率（MHz）；可用环境变量 DPM_DSP_FREQ_MHZ 覆盖。
 # 纯 HD 默认 450MHz；--phasedet-macro（混合流程）默认 675MHz / 0.25ns。
@@ -192,7 +204,7 @@ def write_synth_filelist(paths: RepoPaths) -> Path:
     去掉 ``verification/`` 下的断言，并写成相对 ``filelist.f`` 所在目录的路径；
     synth.ys 用 ``read_slang -F`` 读取，Yosys 会按该文件位置解析这些路径。
     """
-    top_dir = paths.rtl_dir
+    top_dir = paths.pad_frame_rtl_dir if padframe_mode() else paths.rtl_dir
     top_filelist = top_dir / "filelist.f"
     if not top_filelist.is_file():
         raise SystemExit(f"找不到 {top_filelist}")
@@ -212,6 +224,11 @@ def write_synth_filelist(paths: RepoPaths) -> Path:
 def macro_mode() -> bool:
     """当前进程是否处于 PhaseMeter 硬宏模式（由 `--phasedet-macro` 导出）。"""
     return os.environ.get("DPM_PHASEDET_MACRO", "").strip() == "1"
+
+
+def padframe_mode() -> bool:
+    """当前进程是否处于 padframe 模式（由 `--padframe` 导出）。"""
+    return os.environ.get("DPM_PADFRAME", "").strip() == "1"
 
 
 def write_macro_filelist(paths: RepoPaths) -> Path:
@@ -310,8 +327,12 @@ def export_macro_gds(paths: RepoPaths, pdk: Path) -> None:
 
 
 def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
-    log("生成 SystemVerilog（./mill emit DigitalPhaseMeterTopA）")
-    stream([str(paths.root / "mill"), "emit", "DigitalPhaseMeterTopA"], paths.root)
+    if padframe_mode():
+        log("生成 SystemVerilog（./mill emit DigitalPhaseMeterPadFrame）")
+        stream([str(paths.root / "mill"), "emit", "DigitalPhaseMeterPadFrame"], paths.root)
+    else:
+        log("生成 SystemVerilog（./mill emit DigitalPhaseMeterTopA）")
+        stream([str(paths.root / "mill"), "emit", "DigitalPhaseMeterTopA"], paths.root)
     if macro_mode():
         log("生成 PhaseMeter 宏的 SystemVerilog（./mill emit PhaseMeterA）")
         stream([str(paths.root / "mill"), "emit", "PhaseMeterA"], paths.root)
@@ -330,15 +351,29 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
 
     # dspClock 频率来自 DPM_DSP_FREQ_MHZ；abc_targets.tcl 在 Yosys 里读同一个
     # 环境变量并算出 ABC 的整数 ps 目标，与 OpenROAD SDC 使用同一套规则。
-    # retime 用 DPM_RETIME=1 选择另一份 synth 脚本：CE/SRST 摊成 mux、异步复位 FF
-    # 先 dfflibmap，abc -dff 只重定时无控制端 FF；DspCounter 流水线带 keep，脚本会
-    # 在 ABC 前把它先映射成库单元，避免 dretime 把分段流水线拆平。默认仍走交付基线。
+    # padframe 用 synth_padframe.ys：padframe 与 core 一起读入、展平、映射；pad
+    # 控制脚的 1'b0/1'b1 由 hilomap 映成 conb_1，OpenROAD 的 repair_tie_fanout
+    # 再拆分。retime 用 DPM_RETIME=1 选择另一份 synth 脚本：CE/SRST 摊成 mux、
+    # 异步复位 FF 先 dfflibmap，abc -dff 只重定时无控制端 FF；DspCounter 流水线
+    # 带 keep，脚本会在 ABC 前把它先映射成库单元，避免 dretime 把分段流水线拆平。
+    # 默认仍走交付基线。
     retime = os.environ.get("DPM_RETIME") == "1"
-    synth_script = "synth_retime.ys" if retime else "synth.ys"
+    if padframe_mode():
+        synth_script = "synth_padframe.ys"
+    elif retime:
+        synth_script = "synth_retime.ys"
+    else:
+        synth_script = "synth.ys"
+    if padframe_mode() and macro_mode():
+        synth_note = "padframe + core 一起综合，PhaseMeter 用 HS 硬宏（blackbox），pad 控制脚由 hilomap/repair_tie_fanout 处理；"
+    elif padframe_mode():
+        synth_note = "padframe + core 一起综合，pad 控制脚由 hilomap/repair_tie_fanout 处理；"
+    elif macro_mode():
+        synth_note = "PhaseMeter 用 HS 硬宏（顶层 HD，blackbox）；"
+    else:
+        synth_note = "整片 sky130 HD；"
     log(
-        "Yosys 综合（read_slang + clockgate + 分模块 ABC；"
-        + ("PhaseMeter 用 HS 硬宏（顶层 HD，blackbox）；" if macro_mode() else "整片 sky130 HD；")
-        + f"retime {'on' if retime else 'off'}；dspClock {freq_mhz:g}MHz）"
+        "Yosys 综合（read_slang + clockgate + 分模块 ABC；" + synth_note + f"retime {'on' if retime else 'off'}；dspClock {freq_mhz:g}MHz）"
     )
     stream(
         [
@@ -358,19 +393,26 @@ def run_floorplan(paths: RepoPaths, pdk: Path) -> None:
     need_file(paths.synth_dir / "dpm_asic_synth.v")
     if macro_mode():
         build_macro(paths, pdk)
-    log(
-        f"OpenROAD floorplan（利用率 {os.environ.get('DPM_UTILIZATION', '60')}%，"
-        f"IO 沿 {os.environ.get('DPM_IO_SIDES', 'left right')} 摆放）"
-    )
+    if padframe_mode():
+        log(
+            "OpenROAD floorplan（padframe：四边 pad 环，数字 core 在中间"
+            + ("，PhaseMeter HS 硬宏由 RTLMP 摆放" if macro_mode() else "")
+            + "）"
+        )
+    else:
+        log(
+            f"OpenROAD floorplan（利用率 {os.environ.get('DPM_UTILIZATION', '60')}%，"
+            f"IO 沿 {os.environ.get('DPM_IO_SIDES', 'left right')} 摆放）"
+        )
     openroad(paths, "01_floorplan.tcl", paths.openroad_dir / "01_floorplan.log")
-    stream(
-        [
-            sys.executable,
-            str(paths.openroad_script_dir / "check_pins.py"),
-            str(paths.openroad_dir / "01_floorplan.def"),
-        ],
-        paths.root,
-    )
+    check_pins_command = [
+        sys.executable,
+        str(paths.openroad_script_dir / "check_pins.py"),
+        str(paths.openroad_dir / "01_floorplan.def"),
+    ]
+    if padframe_mode():
+        check_pins_command.append("--padframe")
+    stream(check_pins_command, paths.root)
 
 
 def run_place(paths: RepoPaths) -> None:
@@ -398,14 +440,14 @@ def run_route(paths: RepoPaths) -> None:
     log("OpenROAD 最终 MCMM/功耗/DRC 报告（fresh DB）")
     openroad(paths, "06_report.tcl", paths.openroad_dir / "06_report.log")
     need_file(paths.final_netlist)
-    stream(
-        [
-            sys.executable,
-            str(paths.openroad_script_dir / "check_pins.py"),
-            str(paths.openroad_dir / "final.def"),
-        ],
-        paths.root,
-    )
+    check_pins_command = [
+        sys.executable,
+        str(paths.openroad_script_dir / "check_pins.py"),
+        str(paths.openroad_dir / "final.def"),
+    ]
+    if padframe_mode():
+        check_pins_command.append("--padframe")
+    stream(check_pins_command, paths.root)
 
 
 def run_gds(paths: RepoPaths, pdk: Path) -> None:
@@ -434,6 +476,21 @@ def run_gds(paths: RepoPaths, pdk: Path) -> None:
         "--def-pins",
         "--fill-met3-holes",
     ]
+    if padframe_mode():
+        io_root = pdk / "libraries" / "sky130_fd_io" / "latest" / "cells"
+        # top_power_hvc_wpadv2 的普通 LEF 由 dpm-asic-flow 从 magic LEF 派生到
+        # build/asic；其余 IO cell 直接读 PDK 的 LEF。
+        io_lefs = {
+            "top_gpio_ovtv2": io_root / "top_gpio_ovtv2" / "sky130_fd_io__top_gpio_ovtv2.lef",
+            "top_power_hvc_wpadv2": paths.build_dir / "sky130_fd_io__top_power_hvc_wpadv2.lef",
+            "top_power_lvc_wpad": io_root / "top_power_lvc_wpad" / "sky130_fd_io__top_power_lvc_wpad.lef",
+            "top_ground_hvc_wpad": io_root / "top_ground_hvc_wpad" / "sky130_fd_io__top_ground_hvc_wpad.lef",
+        }
+        for lef in io_lefs.values():
+            command += ["--io-lef", str(lef)]
+        # 07_gds.py 的 --cells-dir 约定是“单元目录的父目录”，会 glob
+        # <dir>/*/*.gds；IO 库的每个 pad 是一个 leaf cell，因此传 cells 根。
+        command += ["--cells-dir", str(io_root)]
     if macro:
         # 顶层 GDS 需要宏的 LEF 抽象与独立生成的宏 GDS；不读 HS 标准单元库。
         command += [
@@ -485,7 +542,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=_env_float("DPM_MACRO_ABC_TARGET_SCALE", 1.7),
         help="硬宏 ABC -D 相对 dspClock 周期的倍数（宏在 ABC 前已 dfflibmap，-D 只约束 PI→PO）",
     )
-    parser.add_argument("--sdc", type=Path, default=_env_path("DPM_SDC", "asic/synth/dpm_asic.sdc"), help="OpenROAD 时序约束文件")
+    parser.add_argument(
+        "--padframe",
+        action=argparse.BooleanOptionalAction,
+        default=_env_bool("DPM_PADFRAME", False),
+        help=(
+            "ASIC 顶层换成 Chisel 生成的 DigitalPhaseMeterPadFrame：11 个 OVTV2 "
+            "信号 pad + 3.3V/1.8V/VSS 三个电源 pad，分到 die 的四边，数字核心在中间"
+        ),
+    )
+    parser.add_argument(
+        "--sdc",
+        type=Path,
+        default=None,
+        help="OpenROAD 时序约束文件；省略时按 --padframe 选择 dpm_asic.sdc / dpm_asic_padframe.sdc",
+    )
     parser.add_argument(
         "--phasedet-macro",
         action=argparse.BooleanOptionalAction,
@@ -650,6 +721,9 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     assert args.resynth_temp is None or args.resynth_temp > 0, f"--resynth-temp 必须 > 0，收到 {args.resynth_temp}"
     assert args.threads >= 0, f"--threads 必须 >= 0，收到 {args.threads}"
     assert not (args.retime and args.phasedet_macro), "--retime 的 synth_retime.ys 只支持纯 HD 映射，不能与 --phasedet-macro 同时使用"
+    # padframe 与 PhaseMeter 硬宏可以叠加：padframe 的顶层仍是 HD，PhaseMeter
+    # 是独立 HS 宏；两者共用同一份 macro LEF/Liberty 与顶层 blackbox 流程。
+    assert not (args.padframe and args.retime), "--padframe 使用 synth_padframe.ys，不能与 --retime 同时使用"
 
     os.environ["DPM_UTILIZATION"] = str(args.utilization)
     assert 0 < args.macro_core_utilization < 100, f"--macro-core-utilization 必须在 (0,100)，收到 {args.macro_core_utilization}"
@@ -661,10 +735,19 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     assert args.macro_abc_target_scale > 0.0, f"--macro-abc-target-scale 必须 > 0，收到 {args.macro_abc_target_scale}"
     os.environ["DPM_MACRO_ABC_TARGET_SCALE"] = str(args.macro_abc_target_scale)
     os.environ["DPM_PLACE_DENSITY"] = str(args.place_density)
-    sdc = args.sdc.expanduser()
+    if args.sdc is not None:
+        sdc = args.sdc
+    elif _env_text("DPM_SDC", ""):
+        sdc = Path(_env_text("DPM_SDC", ""))
+    elif args.padframe:
+        sdc = Path("asic/synth/dpm_asic_padframe.sdc")
+    else:
+        sdc = Path("asic/synth/dpm_asic.sdc")
+    sdc = sdc.expanduser()
     sdc_root = paths.root if paths is not None else Path.cwd()
     os.environ["DPM_SDC"] = str((sdc if sdc.is_absolute() else sdc_root / sdc).resolve())
     os.environ["DPM_PHASEDET_MACRO"] = "1" if args.phasedet_macro else "0"
+    os.environ["DPM_PADFRAME"] = "1" if args.padframe else "0"
     os.environ["DPM_RETIME"] = "1" if args.retime else "0"
     os.environ["DPM_TIMING_DRIVEN_PLACE"] = "1" if args.timing_driven_place else "0"
     os.environ["DPM_TIMING_DRIVEN_REPAIR"] = "1" if args.timing_driven_repair else "0"
@@ -724,6 +807,8 @@ def main(argv: list[str] | None = None) -> int:
     paths.synth_dir.mkdir(parents=True, exist_ok=True)
     paths.openroad_dir.mkdir(parents=True, exist_ok=True)
     paths.macro_dir.mkdir(parents=True, exist_ok=True)
+    if padframe_mode():
+        prepare_padframe_io(pdk, paths.build_dir)
 
     if args.stage in ("all", "synth"):
         run_synth(paths, pdk, dsp_freq_mhz)
@@ -745,6 +830,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  综合网表 : {paths.synth_dir / 'dpm_asic_synth.v'}", flush=True)
     print(f"  Yosys 日志: {paths.synth_dir / 'yosys.log'}", flush=True)
     print(f"  Floorplan : {paths.openroad_dir / '01_floorplan.def'}", flush=True)
+    if padframe_mode():
+        print(f"  Place DB  : {paths.openroad_dir / '02_place.odb'}", flush=True)
+        print(f"  CTS DB    : {paths.openroad_dir / '03_cts.odb'}", flush=True)
+        print(f"  GRT DB    : {paths.openroad_dir / '04_grt.odb'}", flush=True)
     print(f"  最终 DEF  : {paths.openroad_dir / 'final.def'}", flush=True)
     print(f"  最终 DB   : {paths.openroad_dir / 'final.odb'}", flush=True)
     print(f"  最终网表  : {paths.final_netlist}（门级，已去掉 filler/tapcell）", flush=True)

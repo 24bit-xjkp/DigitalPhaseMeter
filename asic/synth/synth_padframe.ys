@@ -1,0 +1,93 @@
+# DigitalPhaseMeterPadFrame 的 Yosys ASIC 综合脚本（sky130 HD；可叠加 PhaseMeter
+# HS 硬宏）。
+#
+# 与 synth.ys 的默认整片 HD 流程共用同一套映射/ABC/常量处理（map.tcl、
+# abc_targets.tcl、check_libs.tcl），区别只有前端：
+#   * 只读 Chisel 生成的 padframe 产物（`./mill emit DigitalPhaseMeterPadFrame`），
+#     顶层是 DigitalPhaseMeterPadFrame；不再有手写的 wrapper Verilog；
+#   * IO pad 先用 dpm-prepare-pdk 从 PDK LEF 生成到
+#     build/asic/sky130_fd_io_pads.lib 的最小 Liberty 作为 blackbox 读入；
+#     三个电源/地 pad 的 Yosys 空壳也由它生成到
+#     build/asic/padframe_power_blackboxes.v；
+#   * pad 控制脚的 1'b0/1'b1 由 map.tcl 最后的 `hilomap -singleton` 映成
+#     conb_1，OpenROAD 随后在 place/CTS 阶段用 `repair_tie_fanout` 拆分成就近
+#     的 tie cell；
+#   * 电源/地 pad 在 Chisel 里没有逻辑端口（只有版图上的电源/地引脚），`synth`
+#     会把它们当未使用实例删掉；这里在综合前给它们打 `keep` 属性，保留到
+#     OpenROAD 的 LEF 链接与 global connect；
+#   * --padframe --phasedet-macro 时 map.tcl 把 PhaseMeter 转成 blackbox、其余
+#     逻辑仍映射到 HD；宏由 synth_macro.ys 单独综合成 HS 网表，本脚本的输出
+#     在 PhaseMeter 实例处留一个端口壳，OpenROAD 从宏 LEF/Liberty 链接。
+#
+# 运行入口：`uv run dpm-asic-flow synth --padframe`（之后各阶段继续用
+# `--padframe` 选择 Padframe 顶层/IO LEF/SDC）。
+
+# pad 单元只作为 blackbox；它们没有需要综合的内部逻辑。电源/地 pad 的
+# 空壳由 `dpm-asic-flow` 在开始时调用 `dpm-prepare-pdk` 生成到 build/asic。
+read_liberty -lib build/asic/sky130_fd_io_pads.lib
+read_verilog -lib -sv build/asic/padframe_power_blackboxes.v
+
+# filelist.f 由 dpm-asic-flow 从
+# build/chisel/DigitalPhaseMeterPadFrame/filelist.f 过滤生成（去掉 verification/
+# 断言，路径相对 filelist.f 所在目录）。padframe 与 core 都在这一份 Chisel
+# 产物里，read_slang 按 filelist 读入后由下面的 flatten 展平成同一个顶层。
+read_slang --std 1800-2023 --single-unit --best-effort-hierarchy -F build/asic/synth/filelist.f
+hierarchy -top DigitalPhaseMeterPadFrame
+
+# 电源/地 pad 没有端口。给它们打 keep，避免 synth/opt_clean 删除；属性会写进
+# 最终网表，OpenROAD 读网表时实例仍在，再由 LEF 链接真实引脚。
+select -clear
+select t:sky130_fd_io__top_power_hvc_wpadv2 t:sky130_fd_io__top_power_lvc_wpad t:sky130_fd_io__top_ground_hvc_wpad
+setattr -set keep 1
+select -clear
+
+# 只保留 PhaseMeter 的模块边界；padframe + core 其余层次全部展平。这样 pad
+# 控制脚的常量、core 的端口和顶层连接在综合里就是同一张网表，后续 OpenROAD
+# 不需要再手工拼 wrapper。
+select -assert-any DigitalPhaseMeterPadFrame
+select -assert-any PhaseMeter$*
+keep_hierarchy PhaseMeter$*
+flatten -noscopeinfo -separator _
+
+# 把 padframe + core 综合成 word-level 网表；ABC 分域映射在 map.tcl 里完成。
+synth -top DigitalPhaseMeterPadFrame -noabc
+
+# synth 之后当前选择只剩顶层；恢复全选，opt_dff 要作用到 PhaseMeter。
+select -clear
+opt_dff
+
+# 库映射：clockgate / dfflibmap / ABC / hilomap。padframe 复用默认 map.tcl，
+# 其中 hilomap -singleton 会把 pad 控制脚的常量接到 conb_1。
+tcl asic/synth/map.tcl
+
+# ABC 之后恢复全选，后面的 opt/flatten 要处理整片设计。
+select -clear
+
+opt -fast
+setundef -zero
+opt_clean
+
+# 合并回单层网表，供 OpenROAD 读取。保留 PhaseMeter 边界到 ABC 之后，再在这里
+# 展平；pad blackbox 不会被 flatten 吞掉。
+setattr -mod -unset keep_hierarchy PhaseMeter$*
+flatten -noscopeinfo -separator _
+
+opt_clean
+
+# 与默认流程相同的可读性处理：按被驱动信号命名单元，并规范化名字。
+rename -wire
+rename -unescape
+
+# 自检：确认只使用 HD 库、时钟门控确实发生、没有残留内部单元；padframe 额外
+# 检查 pad 实例（含三个电源/地 pad）和 conb_1 仍在网表里，供 OpenROAD
+# repair_tie_fanout 与 LEF 链接使用。
+tcl asic/synth/check_libs.tcl
+select -assert-any t:sky130_fd_io__top_gpio_ovtv2
+select -assert-any t:sky130_fd_io__top_power_hvc_wpadv2
+select -assert-any t:sky130_fd_io__top_power_lvc_wpad
+select -assert-any t:sky130_fd_io__top_ground_hvc_wpad
+select -assert-any t:sky130_fd_sc_hd__conb_1
+
+write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/synth/dpm_asic_synth.v
+
+stat

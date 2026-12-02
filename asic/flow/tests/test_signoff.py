@@ -4,12 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dpm_asic_flow.paths import RepoPaths
 from dpm_asic_flow.prepare_pdk import filter_synth_liberty
 from dpm_asic_flow.signoff import (
+    PADFRAME_TOP,
+    POWER_HIGH,
+    POWER_LOW,
     build_schematic,
+    def_has_macro,
+    design_sdc,
+    design_top,
     filter_layout_spice,
+    padframe_liberty,
+    padframe_magic_lefs,
+    parse_def_special_nets,
     parse_layout_spice,
     parse_verilog,
+    relabel_layout_special_nets,
     summarize_em_csv,
     summarize_voltage_csv,
 )
@@ -126,3 +137,106 @@ def test_filter_synth_liberty_excludes_known_bad_hd_cell(tmp_path: Path) -> None
     hs_dst = tmp_path / "hs.lib"
     # HS 库只是把同一个假文件当输入：HD 的已知缺陷单元不应被 HS 规则匹配
     assert filter_synth_liberty(src, hs_dst, "hs") == 0
+
+
+def test_parse_verilog_normalizes_escaped_bus_bit_spaces(tmp_path: Path) -> None:
+    """Yosys 的转义 bus bit 是 ``\\name [1]``，不能把空格带进 SPICE 参数。"""
+
+    path = tmp_path / "escaped.v"
+    path.write_text(
+        "module top (a);\n"
+        " input a;\n"
+        " sky130_fd_sc_hd__dfxtp_1 \\u_core/ff (.D(\\u_core/bus [1]),\n"
+        "    .Q(\\u_core/q [0]));\n"
+        "endmodule\n"
+    )
+    _, _, _, instances = parse_verilog(path)
+    _, _, pmap = instances[0]
+    assert pmap["D"] == "\\u_core/bus[1]"
+    assert pmap["Q"] == "\\u_core/q[0]"
+
+
+def test_build_schematic_matches_def_escaped_instance_names(tmp_path: Path) -> None:
+    """网表的 ``\\u_core/i0`` 与 DEF 的 ``u_core/i0`` 是同一个物理实例。"""
+
+    layout = tmp_path / "layout.spice"
+    layout.write_text(
+        ".subckt sky130_fd_sc_hd__inv_1 A Y VGND VPWR\n"
+        ".ends\n"
+        ".subckt top a y VDD VSS\n"
+        "Xu_core/i0 a y VSS VDD sky130_fd_sc_hd__inv_1\n"
+        ".ends\n"
+    )
+    netlist = tmp_path / "final.v"
+    netlist.write_text(
+        "module top (a, y);\n" " input a;\n" " output y;\n" " sky130_fd_sc_hd__inv_1 \\u_core/i0 (.A(a), .Y(y));\n" "endmodule\n"
+    )
+    def_file = tmp_path / "final.def"
+    def_file.write_text("COMPONENTS 1 ;\n" "    - u_core/i0 sky130_fd_sc_hd__inv_1 + PLACED ( 0 0 ) N ;\n" "END COMPONENTS\n")
+    out = tmp_path / "schematic.spice"
+    info = build_schematic(layout, netlist, def_file, "top", out)
+    assert info["instances"] == 1
+    assert info["physical_cells"] == 0
+    assert out.read_text().count("X\\u_core/i0") == 1
+
+
+def test_padframe_power_pins_are_recognized() -> None:
+    assert {"VDDIO", "VCCD", "VDDA", "P_CORE", "P_PAD"} <= POWER_HIGH
+    assert {"VSSIO", "VSSD", "VSSA", "G_CORE", "G_PAD"} <= POWER_LOW
+
+
+def test_padframe_design_paths(tmp_path: Path) -> None:
+    paths = RepoPaths(tmp_path)
+    assert design_top("padframe") == PADFRAME_TOP
+    assert design_sdc(paths, "padframe") == tmp_path / "asic" / "synth" / "dpm_asic_padframe.sdc"
+    assert padframe_liberty(paths) == tmp_path / "build" / "asic" / "sky130_fd_io_pads.lib"
+    lefs = padframe_magic_lefs(tmp_path / "pdk")
+    assert [path.name for path in lefs] == [
+        "sky130_fd_io__top_gpio_ovtv2.magic.lef",
+        "sky130_fd_io__top_power_hvc_wpadv2.magic.lef",
+        "sky130_fd_io__top_power_lvc_wpad.magic.lef",
+        "sky130_fd_io__top_ground_hvc_wpad.magic.lef",
+    ]
+
+
+def test_parse_def_special_nets_keeps_explicit_and_wildcard_pins(tmp_path: Path) -> None:
+    path = tmp_path / "final.def"
+    path.write_text(
+        "SPECIALNETS 2 ;\n"
+        "    - VDDIO ( u_pad_vddio P_CORE ) ( * VDDIO ) + USE POWER ;\n"
+        "    - VSS ( * VSSIO ) ( u_pad_vss G_CORE ) + USE GROUND ;\n"
+        "END SPECIALNETS\n"
+    )
+    nets = parse_def_special_nets(path)
+    assert nets["VDDIO"] == [("u_pad_vddio", "P_CORE"), ("*", "VDDIO")]
+    assert nets["VSS"] == [("*", "VSSIO"), ("u_pad_vss", "G_CORE")]
+
+
+def test_relabel_layout_special_nets_uses_def_net_names(tmp_path: Path) -> None:
+    layout = tmp_path / "layout.spice"
+    layout.write_text(".subckt pad VDDIO VSS\n" ".ends\n" ".subckt top p\n" "Xu_pad u_pad/VDDIO u_pad/VSS pad\n" ".ends\n")
+    def_file = tmp_path / "final.def"
+    def_file.write_text(
+        "SPECIALNETS 2 ;\n" "    - VDDIO ( u_pad VDDIO ) + USE POWER ;\n" "    - VSS ( u_pad VSS ) + USE GROUND ;\n" "END SPECIALNETS\n"
+    )
+    out = tmp_path / "layout_special.spice"
+    info = relabel_layout_special_nets(layout, def_file, out)
+    text = out.read_text()
+    assert info["special_nets"] == 2
+    assert "Xu_pad VDDIO VSS pad" in text
+    assert "u_pad/VDDIO" not in text
+
+
+def test_def_has_macro_detects_phase_meter_instance(tmp_path: Path) -> None:
+    def_file = tmp_path / "final.def"
+    def_file.write_text(
+        "COMPONENTS 2 ;\n"
+        "    - u_core_controller_phaseMeter PhaseMeter + FIXED ( 4400 5110 ) N ;\n"
+        "    - u0 sky130_fd_sc_hd__inv_1 + PLACED ( 0 0 ) N ;\n"
+        "END COMPONENTS\n"
+    )
+    assert def_has_macro(def_file)
+
+    def_file.write_text("COMPONENTS 1 ;\n    - u0 sky130_fd_sc_hd__inv_1 + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n")
+    assert not def_has_macro(def_file)
+    assert not def_has_macro(tmp_path / "missing.def")

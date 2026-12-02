@@ -54,8 +54,11 @@ class DigitalPhaseMeterTop(using val cfg: Config) extends TopModule:
     val intSig = IO(Input(PhaseMeterSignalPayload()))
     // 片内信号源 MMCM 的锁定指示（异步电平）
     val srcLocked = IO(Input(Bool()))
-    // 控制/状态与结果寄存器从口（AXI4-Lite，固定 32 位地址 / 32 位数据）
-    val s_axi_lite = IO(Axi4LiteSlavePorts())
+    // 控制/状态与结果寄存器从口
+    val port = FlatIO(new Bundle:
+        val (s_axi_lite, s_uart) = cfg.platform match
+            case Platform.FPGA => (Some(Axi4LiteSlavePorts()), None)
+            case Platform.ASIC => (None, Some(UartSlavePorts())))
     // 测量完成中断，高有效电平
     val interrupt = IO(Output(Bool()))
 
@@ -70,16 +73,25 @@ class DigitalPhaseMeterTop(using val cfg: Config) extends TopModule:
     // 使能与选择位取自同一域的寄存器堆，因此写寄存器与切换同拍生效，不需要跨时钟域
     controller.io.sig := SignalInputMux(controlRegs.io.sigEnable, controlRegs.io.srcSelect, extSig, intSig)
 
-    // 寄存器堆只按 `addr[5:2]` 译码，地址高位不参与任何逻辑，因此 AXI 从口只把低 6 位地址交给下游
-    // （命令总线本身就是 6 位地址，不再零扩展）；数据通路是 32 位寄存器，写数据保持全宽。
-    // 行为与全宽锁存完全一致，只是不再产生「未读寄存器位被 trim」的 Synth 8-3936 告警。
-    private val axiLiteSlave = Module(Axi4LiteSlave(axiAddrUsedWidth, axiDataUsedWidth))
-
-    // AXI4-Lite 从口 ↔ 寄存器堆
-    s_axi_lite :<>= axiLiteSlave.io.axi
-    controlRegs.io.wr :<>= axiLiteSlave.io.wr
-    controlRegs.io.rd :<>= axiLiteSlave.io.rd
-    axiLiteSlave.io.rdData := controlRegs.io.rdData
+    (port.s_axi_lite, port.s_uart) match
+        case (Some(s_axi_lite), None) =>
+            // 寄存器堆只按 `addr[5:2]` 译码，地址高位不参与任何逻辑，因此 AXI 从口只把低 6 位地址交给下游
+            // （命令总线本身就是 6 位地址，不再零扩展）；数据通路是 32 位寄存器，写数据保持全宽。
+            // 行为与全宽锁存完全一致，只是不再产生「未读寄存器位被 trim」的 Synth 8-3936 告警。
+            val axiLiteSlave = Module(Axi4LiteSlave(axiAddrUsedWidth, axiDataUsedWidth))
+            // AXI4-Lite 从口 ↔ 寄存器堆
+            s_axi_lite :<>= axiLiteSlave.io.axi
+            controlRegs.io.wr :<>= axiLiteSlave.io.wr
+            controlRegs.io.rd :<>= axiLiteSlave.io.rd
+            axiLiteSlave.io.rdData := controlRegs.io.rdData
+        case (None, Some(s_uart)) =>
+            val uartSlave = Module(UartSlave())
+            // UART 从口 ↔ 寄存器堆
+            s_uart :<>= uartSlave.io.uart
+            controlRegs.io.wr :<>= uartSlave.io.wr
+            controlRegs.io.rd :<>= uartSlave.io.rd
+            uartSlave.io.rdData := controlRegs.io.rdData
+        case _ => require(false, "AXI4-Lite 和 UART 从口应有且只有一个激活")
 
     // 寄存器堆 ↔ 控制器（测量请求/结果）
     controller.io.in := controlRegs.io.request

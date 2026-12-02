@@ -64,42 +64,88 @@ SKY130_LEF_TO_GDS = {
 
 # 查看用的图层配置：(layer, datatype) -> (名称, 默认显示)。
 # 层号/名称与 sky130 PDK 的 docs/rules/gds_layers.csv 对应。颜色不在 .lyp 里指定，
-# 由 KLayout 按默认调色板自动分配；默认隐藏 implant、pin/label、areaid 与单元边界，
-# 避免全芯片视图过密。
+# 由 KLayout 按默认调色板自动分配；默认隐藏 implant、pin/label/short、areaid、
+# 单元边界与放置阻挡，避免全芯片视图过密。
+#
+# 这里登记的是流程实际会合并的三类库的并集：sky130_fd_sc_hd（顶层逻辑）、
+# sky130_fd_sc_hs（PhaseMeter 硬宏）与 sky130_fd_io（padframe 的 IO pad）。
+# 同一个 GDS 层号在不同库里含义相同，表因此只按 (layer, datatype) 去重：
+# HS 的 lvtn（低阈值注入）、IO 的 pad/padCenter/hvi/dnwell、pad 单元的
+# resistor/gate/cut、met*.short/pin/label 与 areaid.* 都在下面登记。
 DISPLAY_LAYERS = {
-    (64, 20): ("nwell", True),
+    # 阱与注入
     (64, 5): ("nwell.label", False),
     (64, 16): ("nwell.pin", False),
+    (64, 18): ("dnwell", False),
+    (64, 20): ("nwell", True),
     (64, 59): ("pwell.label", False),
-    (65, 20): ("diff", True),
-    (65, 44): ("tap", True),
-    (66, 20): ("poly", True),
-    (66, 44): ("licon1", True),
-    (66, 15): ("poly.short", False),
-    (67, 20): ("li1", True),
-    (67, 44): ("mcon", True),
-    (67, 5): ("li1.label", False),
-    (67, 16): ("li1.pin", False),
-    (68, 20): ("met1", True),
-    (68, 44): ("via", True),
-    (68, 5): ("met1.label", False),
-    (68, 16): ("met1.pin", False),
-    (69, 20): ("met2", True),
-    (69, 44): ("via2", True),
-    (70, 20): ("met3", True),
-    (70, 44): ("via3", True),
-    (71, 20): ("met4", True),
-    (71, 44): ("via4", True),
-    (72, 20): ("met5", True),
+    (75, 20): ("hvi", False),
     (78, 44): ("hvtp", False),
     (93, 44): ("nsdm", False),
     (94, 20): ("psdm", False),
+    (125, 44): ("lvtn", False),
+    # 有源区、多晶硅与接触孔
+    (65, 13): ("diff.resistor", False),
+    (65, 14): ("diff.cut", False),
+    (65, 20): ("diff", True),
+    (65, 44): ("tap", True),
+    (66, 5): ("poly.label", False),
+    (66, 9): ("poly.gate", False),
+    (66, 13): ("poly.resistor", False),
+    (66, 14): ("poly.cut", False),
+    (66, 15): ("poly.short", False),
+    (66, 16): ("poly.pin", False),
+    (66, 20): ("poly", True),
+    (66, 44): ("licon1", True),
+    (67, 5): ("li1.label", False),
+    (67, 15): ("li1.short", False),
+    (67, 16): ("li1.pin", False),
+    (67, 20): ("li1", True),
+    (67, 44): ("mcon", True),
+    # 金属与通孔（met*.label/pin/short/block 出现在 IO pad 单元里）
+    (68, 5): ("met1.label", False),
+    (68, 15): ("met1.short", False),
+    (68, 16): ("met1.pin", False),
+    (68, 20): ("met1", True),
+    (68, 44): ("via", True),
+    (69, 5): ("met2.label", False),
+    (69, 15): ("met2.short", False),
+    (69, 16): ("met2.pin", False),
+    (69, 20): ("met2", True),
+    (69, 44): ("via2", True),
+    (70, 5): ("met3.label", False),
+    (70, 15): ("met3.short", False),
+    (70, 16): ("met3.pin", False),
+    (70, 20): ("met3", True),
+    (70, 44): ("via3", True),
+    (71, 5): ("met4.label", False),
+    (71, 15): ("met4.short", False),
+    (71, 16): ("met4.pin", False),
+    (71, 20): ("met4", True),
+    (71, 44): ("via4", True),
+    (72, 5): ("met5.label", False),
+    (72, 10): ("met5.block", False),
+    (72, 15): ("met5.short", False),
+    (72, 16): ("met5.pin", False),
+    (72, 20): ("met5", True),
+    # 钝化与 pad 标识（IO 库）
+    (76, 20): ("pad", True),
+    (81, 20): ("padCenter", False),
+    (81, 6): ("areaid.sf", False),
+    (81, 8): ("areaid.sr", False),
+    (81, 19): ("areaid.ed", False),
+    (81, 63): ("areaid.hl", False),
+    # 其他工艺/标识层
+    (82, 64): ("capacitor", False),
+    (83, 44): ("text", False),
     (95, 20): ("npc", False),
     (81, 4): ("areaid.sc", False),
     (81, 23): ("areaid.de", False),
-    (83, 44): ("text", False),
     (122, 16): ("pwell.pin", False),
     (236, 0): ("cell.boundary", False),
+    # KLayout 的 LEF/DEF 读取器把 DEF 的 placement blockage 写在 14/0；
+    # 它不是工艺层，只在查看时用于定位宏的 keepout。
+    (14, 0): ("placement.blockage", False),
 }
 
 
@@ -204,7 +250,18 @@ def main() -> int:
     )
     parser.add_argument("--tech-lef", required=True, help="PDK 技术 LEF")
     parser.add_argument("--cells-lef", required=True, help="合并后的单元 LEF")
-    parser.add_argument("--cells-dir", required=True, help="PDK HD 单元 GDS 目录")
+    parser.add_argument(
+        "--cells-dir",
+        action="append",
+        required=True,
+        help="PDK 单元 GDS 目录（可重复；padframe 模式追加 IO pad 目录）",
+    )
+    parser.add_argument(
+        "--io-lef",
+        action="append",
+        default=[],
+        help="IO/pad 单元的 LEF（可重复；padframe 模式使用）",
+    )
     parser.add_argument("--macro-lef", help="硬宏 block 的 LEF 抽象（硬宏流程需要）")
     parser.add_argument("--macro-gds", help="硬宏 block 单独合并出的 GDS（含与 LEF 同名的顶层单元）")
     parser.add_argument(
@@ -223,8 +280,8 @@ def main() -> int:
         print(f"[gds] 错误：{args.def_file} 不存在", file=sys.stderr)
         return 1
 
-    lef_files = [args.tech_lef, args.cells_lef]
-    cell_dirs = [args.cells_dir]
+    lef_files = [args.tech_lef, args.cells_lef, *args.io_lef]
+    cell_dirs = list(args.cells_dir)
     if args.macro_lef:
         lef_files.append(args.macro_lef)
     if args.macro_gds and not os.path.exists(args.macro_gds):
@@ -275,8 +332,10 @@ def main() -> int:
         config.layer_map.map(f"{lef_name}: {layer}/{datatype}")
 
     # 交付版图只保留工艺几何：pin 由 --def-pins 显式写入（真实金属），
-    # label、LEF obstruction/blockage/fill 与单元外框等辅助图层不写
-    # （单元 GDS 里的 label 仍原样保留）。
+    # label、LEF obstruction/fill 与单元外框等辅助图层不写
+    # （单元 GDS 里的 label 仍原样保留）。DEF 的 placement blockage 由读取器
+    # 单独写在 14/0，不受 produce_blockages 控制；它不是工艺层，查看配置里
+    # 以 placement.blockage 的名字隐藏显示。
     config.produce_cell_outlines = False
     config.produce_pins = args.def_pins
     config.produce_labels = False
