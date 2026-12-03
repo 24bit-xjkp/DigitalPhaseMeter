@@ -6,14 +6,18 @@ import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
 
-class UartBundle extends Bundle:
+class UartTxBundle extends Bundle:
     val sig = Output(Bool())
     val data = DeqIO(UInt(8.W))
+
+class UartRxBundle extends Bundle:
+    val sig = Input(Bool())
+    val data = ValidIO(UInt(8.W))
 
 class UartTx(using val cfg: Config) extends Module:
     private val mantissaWidth = cfg.uartClkDivMantissaWidth
     override def desiredName: String = s"UartTxM$mantissaWidth"
-    val io = IO(UartBundle())
+    val io = IO(new UartTxBundle)
     // 移位寄存器末尾放两个停止位标记：第 9 个触发沿输出停止位，第 10 个触发沿
     // 把它移空并把 ready 拉高。这样 ready 在停止位完整发送完之前保持为假，
     // 背靠背发送时下一帧的起始位不会挤掉停止位。
@@ -48,11 +52,9 @@ class UartRx(using val cfg: Config) extends Module:
     private val overSample = cfg.uartOverSample
     override def desiredName: String = s"UartRxM${mantissaWidth}O$overSample"
     require(overSample >= 8)
-    val io = IO(Flipped(UartBundle()))
+    val io = IO(new UartRxBundle)
     private val pipeline = noPrefix(MyShiftRegisters(io.sig, 3, true.B))
     private val sig = pipeline.last
-    // 采样时钟常开：接收不能依赖下游是否 ready，否则下游未就绪时整帧都会漏采。
-    // 下游的背压只影响 data.valid 何时被消费，不影响线上的采样。
     private val trigger =
         ClockDivider(cfg.clockFrequency.toDouble / cfg.uartBaudRate / overSample, true.B, mantissaWidth)
 
@@ -75,21 +77,20 @@ class UartRx(using val cfg: Config) extends Module:
 
     private val startDetector = pipeline.last && !pipeline.init.last
     private val isSampling = dontTouch(state === sSampling)
-    private val bitCounter = Counter(0 until 8, sampleCntOverflow, !isSampling)
-    private val (bitCnt, bitCntOverflow) = bitCounter
-    bitCnt.suggestName("bitCnt")
-    bitCntOverflow.suggestName("bitCntOverflow")
+    private val shiftReg = withReset(isIdle) { RegInit(0x100.U(9.W)) }
     switch(state):
         is(sIdle) { when(startDetector) { state := sStart } }
         is(sStart) { when(sampleCntOverflow) { state := Mux(sample, sIdle, sSampling) } }
-        is(sSampling) { when(bitCntOverflow) { state := sStop } }
+        is(sSampling) { when(shiftReg(0)) { state := sStop } }
         is(sStop) { when(sampleCntOverflow) { state := sIdle } }
-    private val shiftReg = ShiftRegisters(sample, 8, isSampling && sampleCntOverflow)
-    io.data.bits := Cat(shiftReg)
-    private val valid = RegInit(false.B)
     private val isStop = dontTouch(state === sStop)
-    when(isStop && sampleCntOverflow && sample) { valid := true.B }.elsewhen(io.data.fire) { valid := false.B }
+    private val stopBitSampled = isStop && sampleCntOverflow && sample
+    // ValidIO 只保证 valid 有效期间 bits 有效：停止位采样后状态立即回到空闲，
+    // ASIC 变体会把 shiftReg 异步清回起始标记，因此数据要先寄存一拍再与 valid 对齐。
+    private val valid = RegNext(stopBitSampled, false.B)
     io.data.valid := valid
+    when(isSampling && sampleCntOverflow) { shiftReg := Cat(sample, shiftReg.head(8)) }
+    io.data.bits := shiftReg.head(8)
 
     // 空闲时检测到起始沿，下一个周期必须进入起始位状态，否则整帧会在空闲态被丢掉。
     AssertProperty(
@@ -105,13 +106,12 @@ class UartRx(using val cfg: Config) extends Module:
         state === sStart && sampleCntOverflow && !sample |=> state === sSampling,
         label = Some("confirmed start bit must enter data sampling")
     )
-    // 数据采样期间，帧内的数据沿不能重启接收状态；只有位计数满时才离开采样态。
+    // 数据采样期间，帧内的数据沿不能重启接收状态；只有 8 个数据位都移入、起始
+    // 标记到达最低位后才离开采样态。
     AssertProperty(
-        isSampling && !bitCntOverflow |=> isSampling,
+        isSampling && !shiftReg(0) |=> isSampling,
         label = Some("mid-frame edge must not restart sampling")
     )
-    // valid 拉高后必须保持到握手，避免下游还没取走就被撤销。
-    AssertProperty(io.data.valid && !io.data.fire |=> io.data.valid, label = Some("valid must hold until consumed"))
 
 object EmitUartTx extends Main:
     protected def emit: Unit = emitSystemVerilog(UartTx())

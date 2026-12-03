@@ -35,25 +35,25 @@ class ClockDivider(val divider: Double, val mantissaWidth: Int = 4)(using val cf
     // 显式用复位做 disable：自由运行的实例（UartRx 的过采样时钟）没有复位，
     // 默认的“复位完成后再检查”会退化成一直禁用，断言会被整段优化掉。
     // 下面三条在任意计数初值下都成立，不依赖仿真 0 时刻的寄存器初值。
-    private val assertDisable = reset.asBool
+    private val assertDisable = Some(reset.asDisable)
     // 溢出后必须重新装载短周期或长周期的模值；若重载值被位宽截断/选错，
     // 平均分频比会整体偏移，UART 的位时随之漂移。
     AssertProperty(
         cntOverflow |=> (cnt === mod1.U || cnt === mod2.U),
-        disable = Some(assertDisable.asDisable),
+        disable = assertDisable,
         label = Some("divider must reload with the short or long modulus after an overflow")
     )
     // 每个溢出都必须在下一拍产生一个输出脉冲：漏脉冲会让位时变长。
     AssertProperty(
         cntOverflow |=> io.out,
-        disable = Some(assertDisable.asDisable),
+        disable = assertDisable,
         label = Some("every overflow must produce an output pulse")
     )
     // 重载值非零（divider >= 2 ⇒ mod1 >= 1），溢出不能连续发生；输出脉冲是
     // 溢出的寄存版本，因此脉冲不会连续两拍为高（UART 依赖单周期脉冲作位时基准）。
     AssertProperty(
         cntOverflow |=> !cntOverflow,
-        disable = Some(assertDisable.asDisable),
+        disable = assertDisable,
         label = Some("divider overflow must not occur in consecutive cycles")
     )
 

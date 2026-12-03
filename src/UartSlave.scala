@@ -12,6 +12,7 @@ class UartSlavePorts extends Bundle:
 // 控制帧格式：低4位地址（4字节对齐，省略末尾2位），高4位strb；strb为0表示读取，非0表示写入
 // 写入帧格式：连续接受4字节数据，小端序
 // 读取帧格式：连续发送4字节数据，小端序
+// 对于读取操作，主机应在从机发送完读取帧后再进行下一次操作
 class UartSlave(using val cfg: Config) extends Module:
     private val addrWidth = 6
     private val dataWidth = 32
@@ -71,8 +72,6 @@ class UartSlave(using val cfg: Config) extends Module:
     io.wr.bits.strb := strb
     io.wr.valid := wrValid
 
-    private val rxReady = !state.isOneOf(sRd, sTx)
-    rxData.ready := rxReady
     private val rdValid = RegInit(false.B)
     when(commandReceived && isReadCommand) { rdValid := true.B }.elsewhen(rdFire) { rdValid := false.B }
     io.rd.bits.addr := Cat(addr, 0.U(2.W))

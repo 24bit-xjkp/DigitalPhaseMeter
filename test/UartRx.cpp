@@ -10,15 +10,18 @@ import verilator_utils.full;
 #include <format>
 
 // UartRx 在 50MHz 主时钟下按 115200 波特率接收 8N1 帧：起始位 0、8 个数据位
-// （LSB 在前）、停止位 1。生成入口 EmitUartRx 固定 baudRate = 115200，时钟周期取
-// 20ns 正好对应 Config.default 的 clockFrequency = 50MHz。
+// （LSB 在前）、停止位 1。生成入口 EmitUartRx 使用 Config.asic（UART 只出现在
+// ASIC 顶层），时钟周期取 20ns 正好对应 clockFrequency = 50MHz。
 //
 // 接收端 16 倍过采样：50MHz / 115200 / 16 = 27.1267，4 位尾数步进
 // round(0.1267 × 16) = 2，分频器平均 27 + 2/16 = 27.125 个输入时钟，与理想值只差
 // 0.0017 个周期，因此整个位时的采样漂移可以忽略。测试用每个位时 434 个输入时钟
-// （8.68us）的精确 8N1 波形驱动 io_sig，覆盖：
-//   - 正常帧的数据位序与 valid 时序（valid 在停止位窗口结束时拉高）；
-//   - 下游未 ready 时 valid 保持数据，直到握手消费；
+// （8.68us）的精确 8N1 波形驱动 io_sig。
+//
+// 数据输出是 ValidIO（没有 ready，也就是没有背压）：每帧在停止位中点采样为高时
+// 给出一个单周期 valid 脉冲，下游必须在脉冲当拍取走数据。覆盖：
+//   - 正常帧的数据位序、单周期 valid 与数据对齐；
+//   - 连续两帧都能各自产生一个 valid（接收不依赖下游握手）；
 //   - 停止位为 0 的帧被丢弃，随后仍能接收正常帧；
 //   - 线上短毛刺触发的假起始位被拒绝，接收器能恢复。
 
@@ -28,7 +31,7 @@ namespace
     using dut_t = UartRxVerilator;
     using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
 
-    /// 主时钟周期：20ns（50MHz），与 Config.default.clockFrequency 对应
+    /// 主时钟周期：20ns（50MHz），与 Config.asic.clockFrequency 对应
     constexpr auto period{20_ns};
     /// 波特率与分频参数（生成入口 EmitUartRx 的参数）
     constexpr double baud_rate{115200.0};
@@ -37,31 +40,34 @@ namespace
     constexpr std::size_t bit_cycles{static_cast<std::size_t>(clock_frequency / baud_rate)};
     /// 一帧的位时数：起始位 + 8 个数据位 + 停止位
     constexpr std::size_t frame_bits{10zu};
+    /// valid 相对起始沿允许的偏差：1/4 位时，覆盖过采样相位与状态机延迟
+    constexpr std::size_t valid_time_tolerance{bit_cycles / 4zu};
 
     struct port_t
     {
         bit_slice<CData> clock;
         bit_slice<CData> reset;
         bit_slice<CData> io_sig;
-        bit_slice<CData> io_data_ready;
         bit_slice<CData> io_data_valid;
         vector_slice<CData> io_data_bits;
 
         explicit port_t(dut_t& dut) :
-            clock{dut.clock}, reset{dut.reset}, io_sig{dut.io_sig}, io_data_ready{dut.io_data_ready},
-            io_data_valid{dut.io_data_valid}, io_data_bits{dut.io_data_bits, 8zu, dec_unsigned}
+            clock{dut.clock}, reset{dut.reset}, io_sig{dut.io_sig}, io_data_valid{dut.io_data_valid},
+            io_data_bits{dut.io_data_bits, 8zu, dec_unsigned}
         {
         }
     };
 
     struct frame_result
     {
-        /// valid 为高的周期数（下游一直 ready 时应为 1，未 ready 时应持续为高）
+        /// valid 为高的周期数（ValidIO 每帧应当恰好一拍）
         std::size_t valid_cycles{0zu};
         /// 从起始位下降沿算起，第一次看到 valid 的输入时钟周期数
         std::size_t first_valid_cycle{0zu};
         /// 第一次看到 valid 时 data.bits 的值
         unsigned data{0u};
+        /// valid 期间 data.bits 是否保持不变
+        bool data_stable{true};
     };
 
     /// 在 io_sig 上驱动一帧 8N1 波形，并在每个上升沿检查 valid 与数据。
@@ -75,8 +81,7 @@ namespace
     /// @param stop_bit 停止位电平（0 表示制造帧错误）
     /// @param stop_hold_cycles 停止位额外保持的周期数
     /// @param poll_after 释放高电平后继续观察的周期数
-    template <typename port_type>
-    task<frame_result> drive_frame(port_type& port,
+    task<frame_result> drive_frame(port_t& port,
                                    const std::array<unsigned, 8>& data_bits,
                                    unsigned stop_bit,
                                    std::size_t stop_hold_cycles,
@@ -97,6 +102,7 @@ namespace
                     result.first_valid_cycle = elapsed;
                     result.data = port.io_data_bits;
                 }
+                else if(static_cast<unsigned>(port.io_data_bits) != result.data) { result.data_stable = false; }
                 ++result.valid_cycles;
             }
         }};
@@ -140,7 +146,7 @@ namespace
 
 TEST_SUITE("UartRx")
 {
-    TEST_CASE("8N1 frame is decoded with LSB-first data and valid at the end of the stop bit")
+    TEST_CASE("8N1 frame is decoded with LSB-first data and a single-cycle valid")
     {
         // 改变复位后到起始沿之间的空闲周期数，等价于扫描接收分频器相对起始沿的相位
         const auto idle_cycles{GENERATE(0zu, 9zu, 18zu, 27zu)};
@@ -157,7 +163,6 @@ TEST_SUITE("UartRx")
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
-            port.io_data_ready = 1;
 
             co_await wait_stimulate(port.clock, 3zu);
             co_await wait_verify(port.clock);
@@ -175,14 +180,16 @@ TEST_SUITE("UartRx")
             CAPTURE(result.first_valid_cycle);
             CAPTURE(result.data);
 
-            // 下游一直 ready：valid 只应该出现一个周期，且数据位序正确
+            // ValidIO 没有 ready：valid 必须恰好一拍，数据位序正确且脉冲内稳定
             CHECK_EQ(result.valid_cycles, 1zu);
             CHECK_EQ(result.data, expected_byte);
-            // valid 在停止位窗口结束时拉高，即起始沿之后约 10 个位时；
+            CHECK(result.data_stable);
+            // valid 在停止位窗口结束时给出，即起始沿之后约 10 个位时；
             // 允许 ±1/4 位时覆盖过采样相位与流水线延迟
             CHECK_LE(static_cast<std::size_t>(
                          std::abs(static_cast<long>(result.first_valid_cycle) - static_cast<long>(frame_bits * bit_cycles))),
-                     bit_cycles / 4zu);
+                     valid_time_tolerance);
+            CHECK_EQ(port.io_data_valid, 0u);
             CHECK_EQ(port.io_sig, 1u);
 
             co_await wait_stimulate(port.clock, 2zu);
@@ -194,22 +201,22 @@ TEST_SUITE("UartRx")
         MESSAGE(ctx.stats());
     }
 
-    TEST_CASE("valid holds data while the consumer is not ready")
+    TEST_CASE("consecutive frames each produce one valid pulse without downstream handshake")
     {
         dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
-        ctx.set_base_name("UartRx.backpressure");
+        ctx.set_base_name("UartRx.consecutive");
         port_t port{ctx.dut()};
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr std::array<unsigned, 8> data_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
-        constexpr unsigned expected_byte{0x3Cu};
+        constexpr std::array<unsigned, 8> first_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
+        constexpr std::array<unsigned, 8> second_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
+        constexpr unsigned first_byte{0xA5u};
+        constexpr unsigned second_byte{0x3Cu};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
-            // 下游从一开始就不 ready：接收端的采样时钟不能因此停掉
-            port.io_data_ready = 0;
 
             co_await wait_stimulate(port.clock, 3zu);
             co_await wait_stimulate(port.clock);
@@ -217,23 +224,21 @@ TEST_SUITE("UartRx")
             co_await wait_verify(port.clock, 2zu);
 
             co_await wait_stimulate(port.clock);
-            const auto result{co_await drive_frame(port, data_bits, 1u, 0zu, 10zu)};
-            CAPTURE(result.valid_cycles);
-            CAPTURE(result.data);
+            const auto first{co_await drive_frame(port, first_bits, 1u, 0zu, 10zu)};
+            CAPTURE(first.valid_cycles);
+            CAPTURE(first.data);
+            CHECK_EQ(first.valid_cycles, 1zu);
+            CHECK_EQ(first.data, first_byte);
+            CHECK_EQ(port.io_data_valid, 0u);
 
-            // 下游没有取走数据：valid 一直保持，data 不变
-            CHECK_GT(result.valid_cycles, 1zu);
-            CHECK_EQ(result.data, expected_byte);
-            CHECK_EQ(port.io_data_valid, 1u);
-            CHECK_EQ(static_cast<unsigned>(port.io_data_bits), expected_byte);
-            co_await wait_verify(port.clock, 3zu);
-            CHECK_EQ(port.io_data_valid, 1u);
-            CHECK_EQ(static_cast<unsigned>(port.io_data_bits), expected_byte);
-
-            // 握手后 valid 撤销
-            co_await wait_stimulate(port.clock);
-            port.io_data_ready = 1;
-            co_await wait_verify(port.clock);
+            // 只留一小段空闲就发下一帧：接收端不等下游握手，上一帧的 valid
+            // 也不会被保持到这一帧。
+            co_await wait_stimulate(port.clock, 10zu);
+            const auto second{co_await drive_frame(port, second_bits, 1u, 0zu, 10zu)};
+            CAPTURE(second.valid_cycles);
+            CAPTURE(second.data);
+            CHECK_EQ(second.valid_cycles, 1zu);
+            CHECK_EQ(second.data, second_byte);
             CHECK_EQ(port.io_data_valid, 0u);
 
             co_await wait_stimulate(port.clock, 2zu);
@@ -260,7 +265,6 @@ TEST_SUITE("UartRx")
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
-            port.io_data_ready = 1;
 
             co_await wait_stimulate(port.clock, 3zu);
             co_await wait_stimulate(port.clock);
@@ -307,7 +311,6 @@ TEST_SUITE("UartRx")
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
-            port.io_data_ready = 1;
 
             co_await wait_stimulate(port.clock, 3zu);
             co_await wait_stimulate(port.clock);

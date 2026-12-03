@@ -474,9 +474,9 @@ object EmitDspCounterA extends Main(using Config.asic):
 - 只断言测试看不到的性质：跨模块协议/FSM 状态一致性、厂商 DRC、状态与控制标志的一致性（例如
   `PhaseMeter` 的 request 可接收状态、`MmcmDrpController` 的 RST 有效 + 只写、`ControlRegs` 的
   busy/结果一致性）。需要“上一拍”/时序性质时直接用 `chisel3.ltl` 的 `Property`/`Sequence`/`|=>`
-  写 `AssertProperty`：checker 只进仿真，不占综合，也不需要再为断言引入只服务断言的触发器。当前 22 条：
-  6 条组合条件 + 16 条时序（AXI `bvalid`/`rvalid` 保持、`rdata` 稳定、DRP `DEN` 单拍、`ClockDivider`
-  的重载值与脉冲形状、`UartTx` 的起始位/ready/trigger 时序、`UartRx` 的起始/毛刺/采样/valid 保持）。
+  写 `AssertProperty`：checker 只进仿真，不占综合，也不需要再为断言引入只服务断言的触发器。当前 29 条：
+  6 条组合条件 + 23 条时序（AXI `bvalid`/`rvalid` 保持、`rdata` 稳定、DRP `DEN` 单拍、`ClockDivider`
+  的重载值与脉冲形状、`UartTx` 的起始位/ready/trigger 时序、`UartRx` 的起始/毛刺/采样/单周期 valid 与数据对齐）。
   需要“上一拍”数据时，把寄存器放进 `block(Verification.Assert)`（如 `Axi4LiteSlave` 的 `rDataLast`），
   它会随 checker 一起被提取，不会进综合。
 - 断言里不要引用无复位值的寄存器（`Reg(Bool())` 在 xsim 复位后可能是 X）；用 `RegInit` 的寄存器。
@@ -485,7 +485,7 @@ object EmitDspCounterA extends Main(using Config.asic):
   （临时去掉 `phaseCntEnable` 的清零项会被 checker 抓住）。
 - **无复位模块的默认 disable 会退化**：默认 `disable` 来自 `hasBeenReset`，模块没有复位时 firtool 会把
   断言提取成**空 checker**（UartRx 里 `ClockDivider(..., true.B)` 的过采样分频器就是这种情况，主 SV 里仍
-  有 `verification/` 文件但 checker 没有断言）。这类模块要显式传 `disable = Some(reset.asBool.asDisable)`
+  有 `verification/` 文件但 checker 没有断言）。这类模块要显式传 `disable = Some(reset.asDisable)`
   （无复位实例的 `reset` 是常量 `false`，即始终检查），并且只写对任意计数初值都成立的时序性质
   （如 `cntOverflow |=> ...`）；不要直接断言依赖仿真 0 时刻初值的“输出脉冲宽度”，单周期形状可由
   “溢出 → 下一拍输出”与“溢出不连续”两条推出。
