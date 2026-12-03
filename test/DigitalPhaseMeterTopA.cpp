@@ -82,7 +82,7 @@ namespace
                 co_await wait_stimulate(clock);
                 transport.rx = levels[bit];
             }
-            for(auto cycle{0zu}; cycle != bit_cycles; ++cycle) { co_await wait_verify(clock); }
+            co_await wait_verify(clock, bit_cycles);
         }
     }
 
@@ -124,12 +124,12 @@ namespace
         // 起始位 + 8 个数据位（LSB 在前）
         co_await wait_stimulate(clock);
         transport.rx = 0u;
-        for(auto cycle{0zu}; cycle != bit_cycles; ++cycle) { co_await wait_verify(clock); }
+        co_await wait_verify(clock, bit_cycles);
         for(auto index{0zu}; index != 8zu; ++index)
         {
             co_await wait_stimulate(clock);
             transport.rx = (control >> index) & 1u;
-            for(auto cycle{0zu}; cycle != bit_cycles; ++cycle) { co_await wait_verify(clock); }
+            co_await wait_verify(clock, bit_cycles);
         }
 
         // 停止位：保持高电平，同时在停止位窗口内等响应的起始位。从设备在控制字节的停止位
