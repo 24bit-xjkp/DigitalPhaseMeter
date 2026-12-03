@@ -14,7 +14,7 @@ class Sky130GpioOvtV2(using cfg: Config) extends ExtModule:
         val DM = UInt(3.W)
     }))
     val inout = FlatIO(new Bundle { val PAD = Analog((1.W)) })
-    val output = FlatIO(Output(new Bundle { val IN, IN_H, TIE_HI_ESD, TIE_LO_ESD = Bool() }))
+    val output = FlatIO(Output(new Bundle { val IN, TIE_HI_ESD, TIE_LO_ESD = Bool() }))
 
 object Gpio:
     enum DriveMode { case noBuffer, inputBuffer, wpuSpd, spuWpd, openDrainSpd, openDrainSpu, spuSpd, wpuWpd }
@@ -68,7 +68,6 @@ object Gpio:
         gpio.input.IB_MODE_SEL := ibMode.ordinal.U
         gpio.input.DM := driveMode.ordinal.U
 
-        gpio.output.IN_H :<>= DontCare
         (gpio, sig, gpio.inout.PAD)
 
     def input(
@@ -93,10 +92,9 @@ object Gpio:
         pad: Analog,
         slow: Boolean,
         driveMode: DriveMode = DriveMode.spuSpd,
-        ibMode: InputBufferMode = InputBufferMode.std,
         slewCtl: Int = 0
     )(using cfg: Config): Sky130GpioOvtV2 =
-        val (gpio, gpioSig, gpioPad) = Gpio(Direction.Output, slow, driveMode, ibMode, slewCtl)
+        val (gpio, gpioSig, gpioPad) = Gpio(Direction.Output, slow, driveMode, InputBufferMode.std, slewCtl)
         gpioSig := sig
         gpioPad :<>= pad
         gpio
