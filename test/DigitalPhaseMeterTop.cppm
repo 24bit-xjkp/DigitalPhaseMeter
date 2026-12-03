@@ -350,8 +350,7 @@ export namespace dpm_top_test
 
         // ---- 1. 复位期间：无中断，且传输接口不接受任何传输 ----
         // 从设备在复位期间必须拉低所有 ready：若此时接受请求却无法给出响应，主机会永久挂起
-        for(auto cycle{0zu}; cycle != 8zu; ++cycle) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.interrupt, 0u);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.interrupt, 0u); }, 8zu);
         co_await bus.assert_reset_idle(port);
 
         // ---- 2. 复位释放：寄存器为默认值 ----

@@ -165,9 +165,13 @@ export namespace phase_meter_test
 
         // 让计数器累计一段时间：相位差 200ns = 50 个高速周期，两个计数器都应非零。
         // ASIC 版的停止响应晚 `asicDspCounterPipeline - 1` 拍，200 拍后仍远大于非零门槛。
-        co_await wait_cycles(port, 200zu);
-        CHECK_GT(static_cast<std::uint64_t>(port.io_response_bits_edge_cnt), 0zu);
-        CHECK_GT(static_cast<std::uint64_t>(port.io_response_bits_phase_cnt), 0zu);
+        co_await verify_at(
+            port.clock,
+            [&] {
+                CHECK_GT(static_cast<std::uint64_t>(port.io_response_bits_edge_cnt), 0zu);
+                CHECK_GT(static_cast<std::uint64_t>(port.io_response_bits_phase_cnt), 0zu);
+            },
+            200zu);
 
         // 强制停止：接收端看到 forceStop 电平翻转后回到 idle，计数器被清零。
         // 与停止请求不同，这里不依赖被测信号的上升沿，也不产生停止应答。
@@ -175,9 +179,13 @@ export namespace phase_meter_test
         // 完整输出归零。clear_latency 覆盖这段错开延迟，固定 8 拍覆盖 forceStop 跨域
         // 同步与 clearCnt 本身，避免把仍显示旧值的输出误判为清零失败。
         port.io_force_stop = 1;
-        co_await wait_cycles(port, clear_latency + 8zu);
-        CHECK_EQ(static_cast<std::uint64_t>(port.io_response_bits_edge_cnt), 0zu);
-        CHECK_EQ(static_cast<std::uint64_t>(port.io_response_bits_phase_cnt), 0zu);
+        co_await verify_at(
+            port.clock,
+            [&] {
+                CHECK_EQ(static_cast<std::uint64_t>(port.io_response_bits_edge_cnt), 0zu);
+                CHECK_EQ(static_cast<std::uint64_t>(port.io_response_bits_phase_cnt), 0zu);
+            },
+            clear_latency + 8zu);
 
         // 被中止的测量不会产生停止应答；idle 期间计数器保持清零
         CHECK_EQ(co_await count_response_toggles(port, 400zu), 0zu);

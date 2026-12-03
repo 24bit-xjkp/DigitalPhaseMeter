@@ -38,11 +38,9 @@ TEST_SUITE("ResetSynchronizer")
         const auto verify_release{[&] -> task<void> {
             for(auto cycle{0zu}; cycle != reset_depth - 1zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.reset, 1u);
+                co_await verify_at(port.clock, [&] { CHECK_EQ(port.reset, 1u); });
             }
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.reset, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.reset, 0u); });
         }};
 
         const auto stimulate{[&] -> task<void> {
@@ -54,8 +52,7 @@ TEST_SUITE("ResetSynchronizer")
             // 复位保持期间输出一直有效
             for(auto cycle{0zu}; cycle != 3zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.reset, 1u);
+                co_await verify_at(port.clock, [&] { CHECK_EQ(port.reset, 1u); });
             }
 
             // 同步释放：asyncReset 抬高后，输出正好再保持 reset_depth 个上升沿才失效

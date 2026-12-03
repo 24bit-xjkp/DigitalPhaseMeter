@@ -74,19 +74,26 @@ TEST_SUITE("UartTx")
         // 从「数据握手那一拍」开始，按标称位中心采样一整帧：起始位、8 个数据位、
         // 停止位。返回停止位中心之后又等了几个时钟周期才看到 ready 重新拉高。
         const auto decode_frame{[&](const std::array<unsigned, 8>& data_bits) -> task<std::size_t> {
-            co_await wait_verify(port.clock, bit_center);
-            CHECK_EQ(port.io_sig, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_sig, 0u); }, bit_center);
 
             for(const auto bit: data_bits)
             {
-                co_await wait_verify(port.clock, bit_cycles);
-                CHECK_EQ(port.io_sig, bit);
-                CHECK_EQ(port.io_data_ready, 0u);
+                co_await verify_at(
+                    port.clock,
+                    [&] {
+                        CHECK_EQ(port.io_sig, bit);
+                        CHECK_EQ(port.io_data_ready, 0u);
+                    },
+                    bit_cycles);
             }
 
-            co_await wait_verify(port.clock, bit_cycles);
-            CHECK_EQ(port.io_sig, 1u);
-            CHECK_EQ(port.io_data_ready, 0u);
+            co_await verify_at(
+                port.clock,
+                [&] {
+                    CHECK_EQ(port.io_sig, 1u);
+                    CHECK_EQ(port.io_data_ready, 0u);
+                },
+                bit_cycles);
 
             // 正常情况下停止位之后再过半个位时 ready 就会拉高；给两个位时的
             // 上限，避免 ready 永远不拉高时无限挂住仿真
@@ -106,24 +113,27 @@ TEST_SUITE("UartTx")
 
             // 复位期间输出保持空闲高电平，ready 为高
             co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_sig, 1u);
-            CHECK_EQ(port.io_data_ready, 1u);
+            co_await verify_at(port.clock, [&] {
+                CHECK_EQ(port.io_sig, 1u);
+                CHECK_EQ(port.io_data_ready, 1u);
+            });
 
             // 在下降沿撤销复位
             co_await wait_stimulate(port.clock);
             port.reset = 0;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_sig, 1u);
-            CHECK_EQ(port.io_data_ready, 1u);
+            co_await verify_at(port.clock, [&] {
+                CHECK_EQ(port.io_sig, 1u);
+                CHECK_EQ(port.io_data_ready, 1u);
+            });
 
             // 第一帧：下降沿给数据与 valid，下一个上升沿握手并拉低起始位
             co_await wait_stimulate(port.clock);
             port.io_data_bits = first_byte;
             port.io_data_valid = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_sig, 0u);
-            CHECK_EQ(port.io_data_ready, 0u);
+            co_await verify_at(port.clock, [&] {
+                CHECK_EQ(port.io_sig, 0u);
+                CHECK_EQ(port.io_data_ready, 0u);
+            });
 
             const auto first_extra{co_await decode_frame(first_bits)};
             CAPTURE(first_extra);
@@ -138,18 +148,20 @@ TEST_SUITE("UartTx")
             port.io_data_valid = 0;
             for(auto cycle{0zu}; cycle != 3zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.io_sig, 1u);
-                CHECK_EQ(port.io_data_ready, 1u);
+                co_await verify_at(port.clock, [&] {
+                    CHECK_EQ(port.io_sig, 1u);
+                    CHECK_EQ(port.io_data_ready, 1u);
+                });
             }
 
             // 第二帧：验证发送器在上一帧结束后可重复使用
             co_await wait_stimulate(port.clock);
             port.io_data_bits = second_byte;
             port.io_data_valid = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_sig, 0u);
-            CHECK_EQ(port.io_data_ready, 0u);
+            co_await verify_at(port.clock, [&] {
+                CHECK_EQ(port.io_sig, 0u);
+                CHECK_EQ(port.io_data_ready, 0u);
+            });
 
             const auto second_extra{co_await decode_frame(second_bits)};
             CAPTURE(second_extra);
@@ -160,9 +172,13 @@ TEST_SUITE("UartTx")
 
             // 发送结束后线路回到空闲高电平
             port.io_data_valid = 0;
-            co_await wait_verify(port.clock, 2zu);
-            CHECK_EQ(port.io_sig, 1u);
-            CHECK_EQ(port.io_data_ready, 1u);
+            co_await verify_at(
+                port.clock,
+                [&] {
+                    CHECK_EQ(port.io_sig, 1u);
+                    CHECK_EQ(port.io_data_ready, 1u);
+                },
+                2zu);
 
             co_await wait_stimulate(port.clock, 2zu);
             co_await eval_finish();

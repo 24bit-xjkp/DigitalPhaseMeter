@@ -66,8 +66,7 @@ TEST_SUITE("ClockDivider")
             co_await wait_stimulate(port.clock, 2zu);
             for(auto cycle{0zu}; cycle != 4zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.io_out, 0u);
+                co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_out, 0u); });
             }
 
             // 在下降沿撤销复位，让下一个上升沿成为分频计数器的起点

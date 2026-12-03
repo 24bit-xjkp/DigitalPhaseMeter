@@ -61,6 +61,11 @@ export namespace dsp_counter_test
         [[nodiscard]] std::uint64_t value_of() const { return static_cast<std::uint64_t>(io_value); }
     };
 
+    /// `verify_at` 至少等待一个上升沿；FPGA 的 settle 为 0 时多保持一拍，对
+    /// 「撤销使能后计数保持」的判据没有影响，也不会改变 ASIC 的原有等待拍数。
+    [[nodiscard]] constexpr std::size_t settle_edges(std::uint64_t settle)
+    { return settle == 0zu ? 1zu : static_cast<std::size_t>(settle); }
+
     /// 使能计数、使能保持与 clear 优先。
     ///
     /// @param port        已绑定 DUT 的端口包装
@@ -84,35 +89,29 @@ export namespace dsp_counter_test
         port.io_enable = 1;
         for(std::uint64_t elapsed{1}; elapsed <= 8; ++elapsed)
         {
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.value_of() & block_mask, elapsed & block_mask);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of() & block_mask, elapsed & block_mask); });
         }
 
         // 使能拉低后计数保持；ASIC 要等段间进位传播完再读
         port.io_enable = 0;
-        for(std::uint64_t i{0}; i < settle + 1; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), 8zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 8zu); }, settle + 1);
 
         // clear 与 enable 同时有效 → clear 优先。
         // ASIC 的分段 clear 按段错开，完整 32 位输出要等 clear_edges 个上升沿才全部归零；
         // FPGA 的同步清零在第一个上升沿生效。两种实现在清过程中都不应该再累加。
         port.io_clear = 1;
         port.io_enable = 1;
-        for(std::uint64_t i{0}; i < clear_edges; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), 0zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 0zu); }, clear_edges);
         // clear 有效期间即使 enable=1 也保持 0
         for(auto i{0zu}; i < 2zu; ++i)
         {
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.value_of(), 0zu);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 0zu); });
         }
 
         // 撤掉 clear 后从 0 重新计数：下一个使能拍就能看到 1（没有输出延迟链）
         port.io_clear = 0;
-        co_await wait_verify(port.clock);
-        CHECK_EQ(port.value_of(), 1zu);
-        for(auto i{0zu}; i < 2zu; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), 3zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 1zu); });
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 3zu); }, 2zu);
 
         co_await wait_stimulate(port.clock, 2);
         co_await eval_finish();
@@ -144,32 +143,38 @@ export namespace dsp_counter_test
         port.io_enable = 1;
         for(std::uint64_t i{0}; i < first_block; ++i) { co_await wait_verify(port.clock); }
         port.io_enable = 0;
-        for(std::uint64_t i{0}; i < settle; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), first_block);
-        CHECK_EQ(port.value_of() >> 8zu, 1zu);
+        co_await verify_at(
+            port.clock,
+            [&] {
+                CHECK_EQ(port.value_of(), first_block);
+                CHECK_EQ(port.value_of() >> 8zu, 1zu);
+            },
+            settle_edges(settle));
 
         // 再连续计数到 0x1_0004，跨过 16 位边界并让高段（bit16 起）稳定进位
         port.io_enable = 1;
         for(std::uint64_t i{0}; i < target_count - first_block; ++i) { co_await wait_verify(port.clock); }
         port.io_enable = 0;
-        for(std::uint64_t i{0}; i < settle; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), target_count);
-        // bit16 起的高位段已经进位，输出不是 16 位截断
-        CHECK_EQ(port.value_of() >> 16zu, 1zu);
+        co_await verify_at(
+            port.clock,
+            [&] {
+                CHECK_EQ(port.value_of(), target_count);
+                // bit16 起的高位段已经进位，输出不是 16 位截断
+                CHECK_EQ(port.value_of() >> 16zu, 1zu);
+            },
+            settle_edges(settle));
 
         // 继续累加 4 拍，输出仍是完整 32 位计数
         port.io_enable = 1;
         for(auto i{0zu}; i < 4zu; ++i) { co_await wait_verify(port.clock); }
         port.io_enable = 0;
-        for(std::uint64_t i{0}; i < settle; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), target_count + 4zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), target_count + 4zu); }, settle_edges(settle));
 
         // 跨过 16 位之后 clear 仍然优先。此时输出 0x1_0004：bit0..1 属 block0，
         // bit16 起属 block8。分段 clear 下 block8 要等 8 拍才清零，所以必须等满
         // clear_edges 拍再检查完整输出。
         port.io_clear = 1;
-        for(std::uint64_t i{0}; i < clear_edges; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), 0zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 0zu); }, clear_edges);
 
         co_await wait_stimulate(port.clock, 2);
         co_await eval_finish();
@@ -192,8 +197,7 @@ export namespace dsp_counter_test
 
         // 进位还在流水线里时撤销使能，等它传播到高段后输出应是 16 而不是 0
         port.io_enable = 0;
-        for(std::uint64_t i{0}; i < settle; ++i) { co_await wait_verify(port.clock); }
-        CHECK_EQ(port.value_of(), 16zu);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), 16zu); }, settle_edges(settle));
 
         co_await wait_stimulate(port.clock, 2);
         co_await eval_finish();

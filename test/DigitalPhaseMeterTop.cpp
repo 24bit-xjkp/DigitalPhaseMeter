@@ -120,13 +120,14 @@ namespace
             bool received{};
             for(std::size_t i{0zu}; i != axi_timeout && !received; ++i)
             {
-                co_await wait_verify(port_.clock);
-                if(transport_.rvalid != 0u)
-                {
-                    received = true;
-                    value = static_cast<std::uint32_t>(transport_.rdata);
-                    CHECK_EQ(static_cast<std::uint32_t>(transport_.rresp), 0u);
-                }
+                co_await verify_at(port_.clock, [&] {
+                    if(transport_.rvalid != 0u)
+                    {
+                        received = true;
+                        value = static_cast<std::uint32_t>(transport_.rdata);
+                        CHECK_EQ(static_cast<std::uint32_t>(transport_.rresp), 0u);
+                    }
+                });
             }
             co_await port_.stimulate();
             transport_.arvalid = 0;
@@ -221,12 +222,13 @@ namespace
             bool responded{};
             for(std::size_t i{0zu}; i != axi_timeout && !responded; ++i)
             {
-                co_await wait_verify(port_.clock);
-                if(transport_.bvalid != 0u)
-                {
-                    responded = true;
-                    CHECK_EQ(static_cast<std::uint32_t>(transport_.bresp), 0u);
-                }
+                co_await verify_at(port_.clock, [&] {
+                    if(transport_.bvalid != 0u)
+                    {
+                        responded = true;
+                        CHECK_EQ(static_cast<std::uint32_t>(transport_.bresp), 0u);
+                    }
+                });
             }
             CHECK_MESSAGE(responded, "AXI 写响应超时");
         }

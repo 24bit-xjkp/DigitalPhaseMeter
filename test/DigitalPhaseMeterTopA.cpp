@@ -90,8 +90,7 @@ namespace
     /// 调用时线路必须刚进入起始位（检测误差不超过一个时钟周期）。
     task<unsigned> receive_aligned_byte(const transport_port_t& transport, const bit_slice<CData>& clock)
     {
-        co_await wait_verify(clock, bit_center - 1zu);
-        CHECK_EQ(transport.tx, 0u);
+        co_await verify_at(clock, [&] { CHECK_EQ(transport.tx, 0u); }, bit_center - 1zu);
 
         unsigned byte{0u};
         for(auto bit{0zu}; bit != 8zu; ++bit)
@@ -100,8 +99,7 @@ namespace
             byte |= (transport.tx == 1u ? 1u : 0u) << bit;
         }
         // 停止位
-        co_await wait_verify(clock, bit_cycles);
-        CHECK_EQ(transport.tx, 1u);
+        co_await verify_at(clock, [&] { CHECK_EQ(transport.tx, 1u); }, bit_cycles);
         co_return byte;
     }
 
@@ -203,8 +201,7 @@ namespace
             transport_.rx = 1;
             for(auto cycle{0zu}; cycle != 8zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(transport_.tx, 1u);
+                co_await verify_at(port.clock, [&] { CHECK_EQ(transport_.tx, 1u); });
             }
         }
 

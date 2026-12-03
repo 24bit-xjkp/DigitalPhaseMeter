@@ -107,8 +107,7 @@ namespace
         if(port.io_uart_tx != 0u) { co_return std::nullopt; }
 
         // 起始位中心
-        co_await wait_verify(port.clock, bit_center);
-        CHECK_EQ(port.io_uart_tx, 0u);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_uart_tx, 0u); }, bit_center);
 
         unsigned byte{0u};
         for(auto bit{0zu}; bit != 8zu; ++bit)
@@ -117,8 +116,7 @@ namespace
             byte |= (port.io_uart_tx == 1u ? 1u : 0u) << bit;
         }
         // 停止位
-        co_await wait_verify(port.clock, bit_cycles);
-        CHECK_EQ(port.io_uart_tx, 1u);
+        co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_uart_tx, 1u); }, bit_cycles);
         co_return byte;
     }
 
@@ -155,24 +153,30 @@ TEST_SUITE("UartSlave")
 
             // 复位期间两路命令都不能有效，UART 发送线保持空闲高电平
             co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_wr_valid, 0u);
-            CHECK_EQ(port.io_rd_valid, 0u);
-            CHECK_EQ(port.io_uart_tx, 1u);
-            co_await wait_verify(port.clock, 4zu);
-            CHECK_EQ(port.io_wr_valid, 0u);
-            CHECK_EQ(port.io_rd_valid, 0u);
-            CHECK_EQ(port.io_uart_tx, 1u);
+            co_await verify_at(port.clock, [&] {
+                CHECK_EQ(port.io_wr_valid, 0u);
+                CHECK_EQ(port.io_rd_valid, 0u);
+                CHECK_EQ(port.io_uart_tx, 1u);
+            });
+            co_await verify_at(
+                port.clock,
+                [&] {
+                    CHECK_EQ(port.io_wr_valid, 0u);
+                    CHECK_EQ(port.io_rd_valid, 0u);
+                    CHECK_EQ(port.io_uart_tx, 1u);
+                },
+                4zu);
 
             // 撤销复位后保持空闲，不能因为寄存器初值随机而冒出命令
             co_await wait_stimulate(port.clock);
             port.reset = 0;
             for(auto cycle{0zu}; cycle != 20zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.io_wr_valid, 0u);
-                CHECK_EQ(port.io_rd_valid, 0u);
-                CHECK_EQ(port.io_uart_tx, 1u);
+                co_await verify_at(port.clock, [&] {
+                    CHECK_EQ(port.io_wr_valid, 0u);
+                    CHECK_EQ(port.io_rd_valid, 0u);
+                    CHECK_EQ(port.io_uart_tx, 1u);
+                });
             }
 
             co_await wait_stimulate(port.clock, 2zu);
@@ -248,19 +252,19 @@ TEST_SUITE("UartSlave")
             // 下游未 ready 时 valid 与负载必须保持
             for(auto cycle{0zu}; cycle != 5zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.io_wr_valid, 1u);
-                CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_addr), 0x08u);
-                CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_strb), 0xFu);
-                CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_data), first_word);
-                CHECK_EQ(port.io_uart_tx, 1u);
+                co_await verify_at(port.clock, [&] {
+                    CHECK_EQ(port.io_wr_valid, 1u);
+                    CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_addr), 0x08u);
+                    CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_strb), 0xFu);
+                    CHECK_EQ(static_cast<unsigned>(port.io_wr_bits_data), first_word);
+                    CHECK_EQ(port.io_uart_tx, 1u);
+                });
             }
 
             // 握手后 valid 撤销，状态机回到空闲
             co_await wait_stimulate(port.clock);
             port.io_wr_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_wr_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_wr_valid, 0u); });
             co_await wait_stimulate(port.clock);
             port.io_wr_ready = 0;
 
@@ -276,8 +280,7 @@ TEST_SUITE("UartSlave")
 
             co_await wait_stimulate(port.clock);
             port.io_wr_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_wr_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_wr_valid, 0u); });
 
             // 空闲后不应自发产生新的命令（尤其不能把末字节 0x00 误判成读命令）
             std::size_t idle_wr_valid_cycles{0zu};
@@ -349,17 +352,17 @@ TEST_SUITE("UartSlave")
             CHECK_EQ(port.io_wr_valid, 0u);
             for(auto cycle{0zu}; cycle != 5zu; ++cycle)
             {
-                co_await wait_verify(port.clock);
-                CHECK_EQ(port.io_rd_valid, 1u);
-                CHECK_EQ(static_cast<unsigned>(port.io_rd_bits_addr), 0x10u);
-                CHECK_EQ(port.io_uart_tx, 1u);
+                co_await verify_at(port.clock, [&] {
+                    CHECK_EQ(port.io_rd_valid, 1u);
+                    CHECK_EQ(static_cast<unsigned>(port.io_rd_bits_addr), 0x10u);
+                    CHECK_EQ(port.io_uart_tx, 1u);
+                });
             }
 
             // 握手：rdData 被取走，valid 撤销，随后按小端发送 4 字节
             co_await wait_stimulate(port.clock);
             port.io_rd_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_rd_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_rd_valid, 0u); });
 
             const auto first_bytes{co_await receive_word(port)};
             CHECK(first_bytes.has_value());
@@ -397,8 +400,7 @@ TEST_SUITE("UartSlave")
 
             co_await wait_stimulate(port.clock);
             port.io_rd_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_rd_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_rd_valid, 0u); });
 
             const auto second_bytes{co_await receive_word(port)};
             CHECK(second_bytes.has_value());
@@ -471,8 +473,7 @@ TEST_SUITE("UartSlave")
             CHECK_EQ(static_cast<unsigned>(port.io_rd_bits_addr), 0x08u);
             co_await wait_stimulate(port.clock);
             port.io_rd_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_rd_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_rd_valid, 0u); });
             const auto read_bytes{co_await receive_word(port)};
             CHECK(read_bytes.has_value());
             if(read_bytes.has_value())
@@ -501,8 +502,7 @@ TEST_SUITE("UartSlave")
             CHECK_EQ(port.io_rd_valid, 0u);
             co_await wait_stimulate(port.clock);
             port.io_wr_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_wr_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_wr_valid, 0u); });
             co_await wait_stimulate(port.clock);
             port.io_wr_ready = 0;
 
@@ -519,8 +519,7 @@ TEST_SUITE("UartSlave")
             CHECK_EQ(static_cast<unsigned>(port.io_rd_bits_addr), 0x3Cu);
             co_await wait_stimulate(port.clock);
             port.io_rd_ready = 1;
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_rd_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_rd_valid, 0u); });
             const auto last_bytes{co_await receive_word(port)};
             CHECK(last_bytes.has_value());
             if(last_bytes.has_value())

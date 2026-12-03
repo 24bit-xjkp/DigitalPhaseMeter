@@ -165,8 +165,7 @@ TEST_SUITE("UartRx")
             port.io_sig = 1;
 
             co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_verify(port.clock);
-            CHECK_EQ(port.io_data_valid, 0u);
+            co_await verify_at(port.clock, [&] { CHECK_EQ(port.io_data_valid, 0u); });
 
             co_await wait_stimulate(port.clock);
             port.reset = 0;
