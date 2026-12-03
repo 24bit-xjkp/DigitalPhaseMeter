@@ -26,7 +26,7 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
 要点：
 
 - **新增测试通常只需新增 `test/<Name>.cpp`**，不要为每个测试手工加目标；`<Name>` 必须与 `build/chisel/<Name>/` 的目录名一致（即 Chisel 模块名或 `Emit<Name>A` 对应的目录名，如 `DspCounterA`）。
-- 当前共 14 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DigitalPhaseMeterTopA`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` / `DigitalPhaseMeterTopA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA` / `./mill emit DigitalPhaseMeterTopA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`、`build/chisel/DigitalPhaseMeterTopA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` / `UartSlave` 用 20ns 时钟验证 115200 8N1 收发；`UartSlave` 在 8N1 帧上再做一层协议解码，检查写命令的地址 / strb / 小端数据、读命令的地址转发与 4 字节响应，以及事务结束后不自动重发读响应。
+- 当前共 14 个测试目标：`ClockDivider`、`Controller`、`DigitalPhaseMeterTop`、`DigitalPhaseMeterTopA`、`DspCounter`、`DspCounterA`、`EdgeDetector`、`MmcmDrpController`、`PhaseMeter`、`PhaseMeterA`、`ResetSynchronizer`、`UartRx`、`UartSlave`、`UartTx`。其中 `DspCounterA` / `PhaseMeterA` / `DigitalPhaseMeterTopA` 是 ASIC 变体，构建时会自动执行 `./mill emit DspCounterA` / `./mill emit PhaseMeterA` / `./mill emit DigitalPhaseMeterTopA`，读 `build/chisel/DspCounterA/`、`build/chisel/PhaseMeterA/`、`build/chisel/DigitalPhaseMeterTopA/`。`ClockDivider` 用 2ns 时钟验证 33.333 分频的 33/34 周期抖动，`UartRx` / `UartTx` / `UartSlave` 用 20ns 时钟验证 921600 8N1 收发；`UartSlave` 在 8N1 帧上再做一层协议解码，检查写命令的地址 / strb / 小端数据、读命令的地址转发与 4 字节响应，以及事务结束后不自动重发读响应。
 - 测试用例通过 `add_tests("rtl", { runargs = { "+verilator+rand+reset+2", "-fc" } })` 声明；`-fc` 让 doctest 强制彩色输出。
 - **SV 编译选项**是 `--trace-fst --x-assign unique --x-initial unique -Wno-SYMRSVDWORD
   -DENABLE_INITIAL_REG_`，另外按目标追加
@@ -220,6 +220,13 @@ W 握手 → 撤销 → 等 B）。本项目 `sim/tb_src_handoff.sv` 早期版�
 完成前不检查，因此不需要额外的复位保护端口；在 `+verilator+rand+reset+2` 下验证过复位前不误报；复位撤销后断言生效（临时删掉 `phaseCntEnable` 清零项会被 checker 抓住）。详细约定见
 `dpm-chisel-rtl` 的“硬件断言与形式化”。
 
+### 11. UART 用例要覆盖背靠背帧
+
+`UartRx` 的采样窗口相对位边界有固定延迟，帧间留出的空闲周期数直接决定它能不能接住下一帧的起始沿。
+测试里请让字节/帧背靠背（`test/UartRx.cpp` 的连续帧用例只留 1 个空闲周期，`test/UartSlave.cpp` 的
+`send_byte` 连续调用同样只留约 1 拍）；把间隔拉到 8 拍以上时，即使接收端等到停止位窗口末尾才回空闲
+也能通过，测不出「高波特率下漏掉下一帧起始沿」这类缺陷。
+
 ## 顶层 IP 测试（`test/DigitalPhaseMeterTop.cpp` / `test/DigitalPhaseMeterTopA.cpp`）
 
 `DigitalPhaseMeterTop` 目标是**寄存器堆到测量通路的守门人**：其它用例直接驱动子模块端口，不经过
@@ -232,7 +239,7 @@ W 握手 → 撤销 → 等 B）。本项目 `sim/tb_src_handoff.sv` 早期版�
 - FPGA 版按 BD 里的**真实基地址** `0x43C0_0000 + 偏移` 驱动 AXI4-Lite（不是裸偏移），与上板时
   PS 看到的地址一致；ASIC 版按 `src/UartSlave.scala` 的帧格式访问同一套寄存器：控制帧低 4 位是
   字地址、高 4 位是 strb（0 = 读、非 0 = 写），写/读数据都是 4 字节小端。
-- `DigitalPhaseMeterTopA` 的 UART 是 115200 @ 50MHz，一笔事务（控制帧 + 4 个数据帧）要 21700 个
+- `DigitalPhaseMeterTopA` 的 UART 是 921600 @ 50MHz，一笔事务（控制帧 + 4 个数据帧）要 2700 个
   低速周期。公共用例的闸门时间按这个量级取（`gate_slow = 200000` / `gate_fast = 12000`），保证
   「刚启动就读 STATUS」「busy 期间写 `CTRL.clear` 后读 4 个结果字」都落在测量完成之前；这些是
   **接口时延参数**，不是行为差异，不要为 ASIC 版放宽断言。

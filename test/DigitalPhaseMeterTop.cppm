@@ -14,10 +14,10 @@ module;
 // DUT 类型无关，因此是普通结构体，只有构造函数是模板。
 //
 // 闸门时间取 200000 / 12000（FPGA 版原用例是 2000 / 500）：UART 从口的一笔事务是
-// 控制帧 + 4 个数据字节，115200 波特率 @ 50MHz 下共 5 × 10 × 434 = 21700 个低速周期。
+// 控制帧 + 4 个数据字节，921600 波特率 @ 50MHz 下共 5 × 10 × 54 = 2700 个低速周期。
 // 「刚启动就读 STATUS」「busy 期间改写寄存器」这类断言必须在测量结束前完成，最坏的一步是
 // busy_clear：启动后要在 busy 窗口里先写 CTRL.clear，再把 4 个结果字逐个读出来，
-// 总共约 16 万拍（4 笔写 + 2 次状态读 + 4 次结果读）。同一组闸门对 AXI 版同样成立，
+// 总共约 2.4 万拍（4 笔写 + 2 次状态读 + 4 次结果读）。同一组闸门对 AXI 版同样成立，
 // 只是仿真时间长一点，因此两个实现的用例保持完全相同。
 //
 // doctest 断言宏在这里展开（模块内部使用），因此公共模块的消费者仍需 import
@@ -102,8 +102,8 @@ export namespace dpm_top_test
     constexpr std::uint32_t gate_b{16'000u};
     constexpr std::uint32_t gate_c{20'000u};
 
-    /// 轮询 STATUS.busy 的最大读次数。UART 一次读要 21700 拍，两三次就够；
-    /// AXI 每次读只有几个周期，需要足够多次才能覆盖 gate_fast 的整个窗口。
+    /// 轮询 STATUS.busy 的最大读次数。UART 一次读约 2700 拍，测量窗口（gate_fast = 12000）
+    /// 内只有几次读；AXI 每次读只有几个周期，需要足够多次才能覆盖整个窗口。
     constexpr std::uint32_t status_poll_reads{10'000u};
 
     [[nodiscard]] constexpr std::uint32_t bit_mask(std::uint32_t index) { return 1u << index; }

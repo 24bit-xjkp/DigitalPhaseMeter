@@ -4,7 +4,7 @@
 // `EmitDigitalPhaseMeterTopA` 按 Config.asic 生成）。它与 FPGA 版是同一份 Chisel 代码、行为
 // 相同，只有 PS↔PL 的传输接口不同：ASIC 版用 UART 从口（`s_uart_rx` / `s_uart_tx`），FPGA
 // 版用 AXI4-Lite 从口。因此用例本体全部来自 test/DigitalPhaseMeterTop.cppm，本文件只实现：
-//   - UART 端口包装与 bus_t 实现（115200 8N1 帧，控制帧 + 4 字节小端数据，见 src/UartSlave.scala）；
+//   - UART 端口包装与 bus_t 实现（921600 8N1 帧，控制帧 + 4 字节小端数据，见 src/UartSlave.scala）；
 //   - bench_t（公共端口 + UART 端口 + bus_t 实现）；
 //   - DUT 类型、每个用例的 base name 与时钟集合。
 //
@@ -13,9 +13,9 @@
 //   - 写：随后连续发送 4 字节数据（小端），第 4 个字节接收完时产生寄存器写；
 //   - 读：从设备在控制字节停止位采样后立刻进入发送态，连续发回 4 字节（小端）。
 //
-// 时间基准：Config.asic 沿用默认的 clockFrequency = 50MHz、uartBaudRate = 115200，因此每个
-// 位时是 floor(50MHz / 115200) = 434 个输入时钟周期，与 UartRx / UartTx / UartSlave 的用例
-// 使用同一组常数。一笔事务（控制帧 + 4 个数据帧）是 5 × 10 × 434 = 21700 个低速周期，
+// 时间基准：Config.asic 沿用默认的 clockFrequency = 50MHz、uartBaudRate = 921600，因此每个
+// 位时是 floor(50MHz / 921600) = 54 个输入时钟周期，与 UartRx / UartTx / UartSlave 的用例
+// 使用同一组常数。一笔事务（控制帧 + 4 个数据帧）是 5 × 10 × 54 = 2700 个低速周期，
 // 公共用例的闸门时间已经按这个量级取值（见 test/DigitalPhaseMeterTop.cppm 文件头）。
 //
 // 读响应的起始位几乎与我们的控制帧停止位同时开始（从设备在停止位采样后就发送），此时我们的
@@ -44,9 +44,9 @@ namespace
     /// 主时钟周期：20ns（50MHz），与 Config.asic 的 clockFrequency 对应
     constexpr auto period{20_ns};
     /// 波特率与分频参数（与 UartSlave 的生成入口一致）
-    constexpr double baud_rate{115200.0};
+    constexpr double baud_rate{921600.0};
     constexpr auto clock_frequency{50'000'000.0};
-    /// 每个位时包含的输入时钟周期数：floor(50MHz / 115200) = 434
+    /// 每个位时包含的输入时钟周期数：floor(50MHz / 921600) = 54
     constexpr std::size_t bit_cycles{static_cast<std::size_t>(clock_frequency / baud_rate)};
     /// 位时中心，用于对齐起始位并采样数据位
     constexpr std::size_t bit_center{bit_cycles / 2zu};

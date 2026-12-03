@@ -9,19 +9,19 @@ import verilator_utils.full;
 #include <cstdlib>
 #include <format>
 
-// UartRx 在 50MHz 主时钟下按 115200 波特率接收 8N1 帧：起始位 0、8 个数据位
+// UartRx 在 50MHz 主时钟下按 921600 波特率接收 8N1 帧：起始位 0、8 个数据位
 // （LSB 在前）、停止位 1。生成入口 EmitUartRx 使用 Config.asic（UART 只出现在
 // ASIC 顶层），时钟周期取 20ns 正好对应 clockFrequency = 50MHz。
 //
-// 接收端 16 倍过采样：50MHz / 115200 / 16 = 27.1267，4 位尾数步进
-// round(0.1267 × 16) = 2，分频器平均 27 + 2/16 = 27.125 个输入时钟，与理想值只差
-// 0.0017 个周期，因此整个位时的采样漂移可以忽略。测试用每个位时 434 个输入时钟
-// （8.68us）的精确 8N1 波形驱动 io_sig。
+// 接收端 16 倍过采样：50MHz / 921600 / 16 = 3.3908，4 位尾数步进
+// round(0.3908 × 16) = 6，分频器平均 3 + 6/16 = 3.375 个输入时钟，16 个采样恰好
+// 54 拍，与理想位时 54.2534 差 0.47%（UART 容限内），因此整个帧的采样漂移可以忽略。
+// 测试用每个位时 54 个输入时钟（1.08us）的精确 8N1 波形驱动 io_sig。
 //
 // 数据输出是 ValidIO（没有 ready，也就是没有背压）：每帧在停止位中点采样为高时
 // 给出一个单周期 valid 脉冲，下游必须在脉冲当拍取走数据。覆盖：
 //   - 正常帧的数据位序、单周期 valid 与数据对齐；
-//   - 连续两帧都能各自产生一个 valid（接收不依赖下游握手）；
+//   - 连续两帧（帧间仅 1 个空闲周期，背靠背）都能各自产生一个 valid（接收不依赖下游握手）；
 //   - 停止位为 0 的帧被丢弃，随后仍能接收正常帧；
 //   - 线上短毛刺触发的假起始位被拒绝，接收器能恢复。
 
@@ -34,13 +34,15 @@ namespace
     /// 主时钟周期：20ns（50MHz），与 Config.asic.clockFrequency 对应
     constexpr auto period{20_ns};
     /// 波特率与分频参数（生成入口 EmitUartRx 的参数）
-    constexpr double baud_rate{115200.0};
+    constexpr double baud_rate{921600.0};
     constexpr auto clock_frequency{50'000'000.0};
-    /// 每个位时包含的输入时钟周期数：floor(50MHz / 115200) = 434
+    /// 每个位时包含的输入时钟周期数：floor(50MHz / 921600) = 54
     constexpr std::size_t bit_cycles{static_cast<std::size_t>(clock_frequency / baud_rate)};
     /// 一帧的位时数：起始位 + 8 个数据位 + 停止位
     constexpr std::size_t frame_bits{10zu};
-    /// valid 相对起始沿允许的偏差：1/4 位时，覆盖过采样相位与状态机延迟
+    /// valid 出现的标称时刻：停止位中点采样完成后（9.5 个位时），不是帧结束
+    constexpr std::size_t valid_cycle{frame_bits * bit_cycles - bit_cycles / 2zu};
+    /// valid 相对上述标称时刻允许的偏差：1/4 位时，覆盖过采样相位与状态机延迟
     constexpr std::size_t valid_time_tolerance{bit_cycles / 4zu};
 
     struct port_t
@@ -183,11 +185,11 @@ TEST_SUITE("UartRx")
             CHECK_EQ(result.valid_cycles, 1zu);
             CHECK_EQ(result.data, expected_byte);
             CHECK(result.data_stable);
-            // valid 在停止位窗口结束时给出，即起始沿之后约 10 个位时；
+            // valid 在停止位中点采样完成后给出，即起始沿之后约 9.5 个位时；
             // 允许 ±1/4 位时覆盖过采样相位与流水线延迟
-            CHECK_LE(static_cast<std::size_t>(
-                         std::abs(static_cast<long>(result.first_valid_cycle) - static_cast<long>(frame_bits * bit_cycles))),
-                     valid_time_tolerance);
+            CHECK_LE(
+                static_cast<std::size_t>(std::abs(static_cast<long>(result.first_valid_cycle) - static_cast<long>(valid_cycle))),
+                valid_time_tolerance);
             CHECK_EQ(port.io_data_valid, 0u);
             CHECK_EQ(port.io_sig, 1u);
 
@@ -223,16 +225,16 @@ TEST_SUITE("UartRx")
             co_await wait_verify(port.clock, 2zu);
 
             co_await wait_stimulate(port.clock);
-            const auto first{co_await drive_frame(port, first_bits, 1u, 0zu, 10zu)};
+            const auto first{co_await drive_frame(port, first_bits, 1u, 0zu, 0zu)};
             CAPTURE(first.valid_cycles);
             CAPTURE(first.data);
             CHECK_EQ(first.valid_cycles, 1zu);
             CHECK_EQ(first.data, first_byte);
             CHECK_EQ(port.io_data_valid, 0u);
 
-            // 只留一小段空闲就发下一帧：接收端不等下游握手，上一帧的 valid
-            // 也不会被保持到这一帧。
-            co_await wait_stimulate(port.clock, 10zu);
+            // 下一帧紧接停止位（帧间只有 1 个空闲周期）：接收端必须在停止位中点
+            // 采样完就回到空闲，否则固定流水线延迟会让它错过紧接着的起始沿。
+            co_await wait_stimulate(port.clock);
             const auto second{co_await drive_frame(port, second_bits, 1u, 0zu, 10zu)};
             CAPTURE(second.valid_cycles);
             CAPTURE(second.data);

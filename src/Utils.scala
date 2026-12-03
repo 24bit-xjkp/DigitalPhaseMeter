@@ -42,7 +42,7 @@ case class Config(
     val clockFrequency: Int = 50_000_000,
     val uartOverSample: Int = 16,
     val uartClkDivMantissaWidth: Int = 4,
-    val uartBaudRate: Int = 115200
+    val uartBaudRate: Int = 921600
 )
 
 object Config:

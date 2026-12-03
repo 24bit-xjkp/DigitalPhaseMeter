@@ -15,9 +15,10 @@ import verilator_utils.full;
 //   - 写：随后连续接收 4 字节数据（小端），向 io_wr 送出一笔命令；
 //   - 读：向 io_rd 送出地址，收到 io_rdData 后把 4 字节数据（小端）连续发回。
 //
-// 生成入口 EmitUartSlave 固定 baudRate = 115200，时钟周期取 20ns 正好对应
-// Config.default 的 clockFrequency = 50MHz。UART 位时取 434 个输入时钟周期
-// （50MHz / 115200 = 434.0278，两个分频器的尾数都使实际位时非常接近 434 拍），
+// 生成入口 EmitUartSlave 使用 Config.default，时钟周期取 20ns 正好对应
+// Config.default 的 clockFrequency = 50MHz。UART 位时取 54 个输入时钟周期
+// （50MHz / 921600 = 54.2534：接收端 16 倍过采样经 4 位尾数量化后恰好 54 拍，
+// 发送端平均 54.25 拍，10 个位时内与测试采样网格最多差 3 拍），
 // 与已有的 UartRx / UartTx 用例保持同一套时序常数。
 //
 // 覆盖：
@@ -36,9 +37,9 @@ namespace
     /// 主时钟周期：20ns（50MHz），与 Config.default.clockFrequency 对应
     constexpr auto period{20_ns};
     /// 波特率与分频参数（生成入口 EmitUartSlave 的参数）
-    constexpr double baud_rate{115200.0};
+    constexpr double baud_rate{921600.0};
     constexpr auto clock_frequency{50'000'000.0};
-    /// 每个位时包含的输入时钟周期数：floor(50MHz / 115200) = 434
+    /// 每个位时包含的输入时钟周期数：floor(50MHz / 921600) = 54
     constexpr std::size_t bit_cycles{static_cast<std::size_t>(clock_frequency / baud_rate)};
     /// 位时中心，用于解码 uart_tx
     constexpr std::size_t bit_center{bit_cycles / 2zu};
@@ -74,7 +75,9 @@ namespace
     /// 在 io_uart_rx 上驱动一帧 8N1 波形（LSB 在前）。
     ///
     /// 调用前必须停在下降沿附近；函数从下一个下降沿开始驱动起始位。返回时
-    /// 停止位的最后一个位时刚好走完，线路仍保持停止位的高电平。
+    /// 停止位的最后一个位时刚好走完，线路仍保持停止位的高电平。连续调用时
+    /// 字节之间只有约 1 个空闲周期（背靠背发送），接收端必须在停止位中点就
+    /// 回到空闲才能接住下一帧的起始沿。
     task<void> send_byte(port_t& port, unsigned byte)
     {
         std::array<unsigned, frame_bits> levels{};

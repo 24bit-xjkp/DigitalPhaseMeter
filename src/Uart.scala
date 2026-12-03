@@ -78,13 +78,16 @@ class UartRx(using val cfg: Config) extends Module:
     private val startDetector = pipeline.last && !pipeline.init.last
     private val isSampling = dontTouch(state === sSampling)
     private val shiftReg = withReset(isIdle) { RegInit(0x100.U(9.W)) }
+    private val isStop = dontTouch(state === sStop)
+    // 停止位中点的三次采样全部寄存完成即可判定停止位，
+    // 此时立即回到空闲：停止位还剩半个位时，背靠背发送的下一帧起始沿也能被检测到。
+    private val sampleReady = sampleCnt === (overSample / 2).U
+    private val stopBitSampled = isStop && sampleReady && sample
     switch(state):
         is(sIdle) { when(startDetector) { state := sStart } }
         is(sStart) { when(sampleCntOverflow) { state := Mux(sample, sIdle, sSampling) } }
         is(sSampling) { when(shiftReg(0)) { state := sStop } }
-        is(sStop) { when(sampleCntOverflow) { state := sIdle } }
-    private val isStop = dontTouch(state === sStop)
-    private val stopBitSampled = isStop && sampleCntOverflow && sample
+        is(sStop) { when(sampleReady) { state := sIdle } }
     // ValidIO 只保证 valid 有效期间 bits 有效：停止位采样后状态立即回到空闲，
     // ASIC 变体会把 shiftReg 异步清回起始标记，因此数据要先寄存一拍再与 valid 对齐。
     private val valid = RegNext(stopBitSampled, false.B)
