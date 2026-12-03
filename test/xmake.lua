@@ -24,12 +24,12 @@ for _, file in ipairs(os.files("*.cppm")) do
         add_packages("verilator_utils", { components = "main" })
         add_packages("doctest_module", { components = "core" })
         add_files(file, { public = true })
-        -- cppm 会 import verilator_utils.full，而它的模块接口包含 <verilated.h>；
-        -- verilator 的 include 目录由 verilator.shared 规则以 public 方式挂到 <Name>Verilator
-        -- 目标上，因此公共模块目标要依赖同名 Verilator 目标才能拿到这些头文件。
-        if os.isfile(path.join(os.scriptdir(), name .. ".cpp")) then
-            add_deps(name .. "Verilator")
-        end
+        on_config(function (target)
+            local verilator_root = target:pkgenvs()["VERILATOR_ROOT"]
+            if verilator_root then
+                target:add("includedirs", path.join(verilator_root, "include"))
+            end
+        end)
     end)
 end
 
@@ -65,6 +65,7 @@ for _, file in ipairs(os.files("*.cpp")) do
         add_packages("doctest_module", { components = "core" })
         add_deps(name .. "Verilator")
         add_files(file)
+        add_rpathdirs("$ORIGIN/../lib", { installonly = true })
         for _, common_file_name in ipairs(common_file_list) do
             if name:startswith(common_file_name) then
                 add_deps(common_file_name .. "Common")
