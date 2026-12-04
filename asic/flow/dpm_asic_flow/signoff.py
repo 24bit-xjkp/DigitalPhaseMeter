@@ -1015,7 +1015,9 @@ def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool |
             ("macro_odb", run_dir / "phase_meter_macro.odb"),
             ("macro_gds", run_dir / "phase_meter_macro.gds"),
             ("macro_lef", run_dir / "phase_meter_macro.lef"),
-            ("macro_lib", run_dir / "phase_meter_macro.lib"),
+            ("macro_lib_ss", run_dir / "phase_meter_macro_ss.lib"),
+            ("macro_lib_tt", run_dir / "phase_meter_macro_tt.lib"),
+            ("macro_lib_ff", run_dir / "phase_meter_macro_ff.lib"),
         ):
             path = fallback if fallback.exists() else macro_dir / fallback.name
             files[name] = need(path, fallback.name)
@@ -1258,8 +1260,10 @@ def main(argv: list[str] | None = None) -> int:
         corner_libs = [hd_lib]
         if macro:
             cell_lefs.append(files["macro_lef"])
-            all_libs.append(files["macro_lib"])
-            corner_libs.append(files["macro_lib"])
+            # ETM 按 corner 分文件：all_libs 覆盖三个 corner，corner_libs 取当前 --corner。
+            for corner in CORNERS:
+                all_libs.append(files[f"macro_lib_{corner.split('_')[0]}"])
+            corner_libs.append(files[f"macro_lib_{args.corner.split('_')[0]}"])
         if padframe:
             env["DPM_PADFRAME"] = "1"
             io_lib = need(padframe_liberty(paths), "padframe IO liberty")

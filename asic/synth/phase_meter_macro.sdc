@@ -14,7 +14,11 @@
 #     握手之后采样，属于异步跨域接收；与输入一样不做同频路径检查。若给输出
 #     设 output_delay，CTS 之后宏内时钟树插入延迟（约 0.65ns）会计入路径，
 #     与“异步接收”的实际语义不符；因此宏内只把 450MHz 的寄存器到寄存器路径
-#     作为签核口径，接口 Liberty 模型也相应不含时序弧。
+#     作为签核口径。
+#
+# 本文件只用于宏内部签核。ETM 提取用 phase_meter_macro_etm.sdc：它不
+# false-path 接口，让 write_timing_model 能提取输入 setup/hold 与
+# clock -> output 弧，供整片顶层用 max_delay 约束宏接口。
 
 set_units -time ns -capacitance pF -resistance kOhm
 

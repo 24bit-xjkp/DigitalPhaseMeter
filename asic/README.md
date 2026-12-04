@@ -9,8 +9,8 @@ sky130 的 **routed DEF / ODB**，并可选用 KLayout 合并出 GDS。它是与
 * **450MHz / 整片 sky130 HD**（不带开关的默认路径）：`uv run dpm-asic-flow all`；
 * **675MHz / PhaseMeter HS 硬宏 + 顶层 HD**：`uv run dpm-asic-flow all --phasedet-macro`。
   这是 675MHz 的默认流程，开关名保留 `--phasedet-macro`（`--no-phasedet-macro`
-  回到纯 HD）。默认参数：宏利用率 60%（footprint 108.4um）、顶层 core 190um /
-  die 194um、RMP `target_util` 0.78、宏 ABC 1.7× 周期；宏 ss setup **+0.115ns**、
+  回到纯 HD）。默认参数：宏利用率 60%（footprint 108.4um）、顶层 core 200um /
+  die 204um、RMP `target_util` 0.78、宏 ABC 1.7× 周期；宏 ss setup **+0.115ns**、
   顶层 DRC/天线 0、`PDN-0110` 0；
 * **675MHz + 四边 padframe**：`uv run dpm-asic-flow all --padframe --phasedet-macro`。
   在 675MHz 混合流程外面再套一层 `--padframe` 的四边 pad 环，PhaseMeter 宏由
@@ -49,7 +49,7 @@ uv run dpm-asic-flow route           # antenna 后 hold 修复 + 详细布线 + 
 uv run dpm-asic-flow gds             # final.def + PDK 单元 GDS -> dpm_asic.gds
 
 # 675MHz 默认流程：PhaseMeter 做成 HS hard macro，顶层 HD
-# （floorplan 阶段会自动构建宏；宏利用率 60%、顶层 core 190um）
+# （floorplan 阶段会自动构建宏；宏利用率 60%、顶层 core 200um）
 uv run dpm-asic-flow all --phasedet-macro
 # 也可以分阶段：synth 同时产出宏与顶层网表，floorplan 先建宏再建顶层
 uv run dpm-asic-flow synth --phasedet-macro
@@ -176,9 +176,10 @@ asic/
 │   ├── abc_targets_retime.tcl # 与 synth_retime.ys 配套的 ABC 目标
 │   ├── synth_macro.ys         # PhaseMeter HS 硬宏的综合入口（纯 HS）
 │   ├── macro_map.tcl          # 硬宏的 HS clockgate/dfflibmap/ABC/hilomap 与自检
-│   ├── phase_meter_macro.sdc  # 硬宏时序约束（单时钟 clock，接口异步）
-│   ├── dpm_asic.sdc           # 时钟、IO delay、异步时钟组与 false path
-│   └── dpm_asic_padframe.sdc  # padframe 顶层：p_* pad 端口上的时钟/UART 约束
+│   ├── phase_meter_macro.sdc  # 硬宏内部签核约束（单时钟 clock，接口异步）
+│   ├── phase_meter_macro_etm.sdc # 硬宏 ETM 提取约束（不 false-path 接口）
+│   ├── dpm_asic.sdc           # 时钟、IO delay、跨域 max_delay 与 false path
+│   └── dpm_asic_padframe.sdc  # padframe 顶层：p_* pad 端口上的时钟/UART/跨域约束
 ├── padframe/                  # README 用的 padframe 版图截图（IO 最小 Liberty 由
 │   ├── floorplan.svg          # dpm-prepare-pdk 从 PDK LEF 生成到 build/asic；padframe
 │   └── floorplan675.svg       # 顶层由 Chisel 生成：src/PadFrame.scala、src/Pad.scala
@@ -199,13 +200,14 @@ asic/
     ├── 07_gds.py              # KLayout DEF + GDS 合并（含 LEF→GDS 层映射与 .lyp 生成）
     ├── check_pins.py          # 检查 IO 是否落在 IO_SIDES 指定的边（--padframe 检查四边 pad 环）
     └── macro/                 # PhaseMeter HS 硬宏的独立流程
-        ├── config.tcl         # HS LEF/liberty、unit site、HS 轨道、宏 PDN 与 Liberty 模型生成
+        ├── config.tcl         # HS LEF/liberty、unit site、HS 轨道、宏 PDN 与 ETM 路径
         ├── 01_floorplan.tcl   # unit site floorplan、左右 met3 引脚、tapcell、HS PDN、LEF 抽象
         ├── 02_place.tcl       # 宏内全局布局、修复、可选迭代 resynth
         ├── 03_cts.tcl         # 宏内 HS 时钟树、CTS 后修复
         ├── 04_grt.tcl         # 宏内全局布线、GRT 修复、预布线天线修复，写带 guide 的 macro_04_grt.odb
-        ├── 05_drt.tcl         # fresh 读 04 的 DB，详细布线、天线、filler，导出 final DEF/ODB/LEF/Liberty/网表
-        └── 06_report.tcl      # fresh 读 final DB，做最终 MCMM/功耗/DRC 报告
+        ├── 05_drt.tcl         # fresh 读 04 的 DB，详细布线、天线、filler，导出 final DEF/ODB/LEF/网表
+        ├── 06_report.tcl      # fresh 读 final DB，做最终 MCMM/功耗/DRC 报告
+        └── 07_etm.tcl         # fresh 读 final DB，提取 ss/tt/ff 三份 ETM Liberty
 ```
 
 运行产物在 `build/asic/`（已被 `.gitignore` 忽略），ASIC SV 输入在
@@ -229,7 +231,7 @@ asic/
 | `build/asic/macro/phase_meter_synth.v` | PhaseMeter 硬宏的 HS 综合网表 |
 | `build/asic/macro/phase_meter_macro.def` / `.odb` / `.v` | 宏布线后的 DEF/DB/门级网表 |
 | `build/asic/macro/phase_meter_macro.lef` | 宏的 LEF 抽象（`-bloat_factor 0`，含精确 OBS 与宏 pin） |
-| `build/asic/macro/phase_meter_macro.lib` | 宏的接口 Liberty 模型（无时序弧，见「PhaseMeter HS 硬宏」） |
+| `build/asic/macro/phase_meter_macro_ss.lib` / `_tt.lib` / `_ff.lib` | 宏的 ETM Liberty（输入 setup/hold + clock→output 弧，按 corner 分开） |
 | `build/asic/macro/phase_meter_macro.gds` | 宏单独合并的 GDS（顶层 GDS 会把 `PhaseMeter` 作为 block cell 引入） |
 
 ## Yosys：read_slang、ss 综合、按模块边界分域 ABC 与可读网表
@@ -361,7 +363,7 @@ write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/synth/dpm_a
 
 ```bash
 uv run dpm-asic-flow all --phasedet-macro
-# 宏模式 core 尺寸由 --macro-core-utilization 控制，默认 76（core 190）；纯 HD 用 --utilization
+# 宏模式 core 尺寸由 --macro-core-utilization 控制，默认 76（core 200）；纯 HD 用 --utilization
 ```
 
 `--phasedet-macro` 与 `--retime` 互斥（宏固定 HS、顶层固定 HD）。
@@ -404,24 +406,29 @@ floorplan/place/CTS/route 与 LEF/Liberty/GDS 导出；单独跑 `place`/`cts`/.
   - `04_grt.tcl`：读 ss/tt/ff 三个 HS corner，全局布线、GRT 寄生下修复、预布线
     天线修复，写出带完整 guide 的 `macro_04_grt.odb`。
   - `05_drt.tcl`：从 04 的 DB 新起进程，做详细布线、详细布线后天线循环、filler；
-    写出 `.def/.odb/.v`、LEF 抽象和接口 Liberty，不做最终时序/功耗报告。
+    写出 `.def/.odb/.v` 和 LEF 抽象，不做最终时序/功耗报告。
   - `06_report.tcl`：再从 `final.odb` 新起进程，重新估计寄生并输出最终
     MCMM/功耗/DRC 报告；DB 的 guide 完整，EST-0026 为 0。
+  - `07_etm.tcl`：同样从 `final.odb` 新起进程，用 `write_timing_model` 提取
+    ss/tt/ff 三份 ETM Liberty（输入 setup/hold 与 clock→output 弧），供顶层
+    按 corner 使用。
 * 宏的 LEF 抽象用 `write_abstract_lef -bloat_factor 0`：默认 bloat 会把 met2 的
   边界区域合并成几乎实心的 OBS，顶层 DRT 在宏引脚上找不到 access point
   （`DRT-0073`）；精确 OBS 配合右边 1.36um/上边 1.38um 间距、0.74um 尺寸的
   met3/met2 pin 后，顶层 pin access 通过（`macroNoAp = 0`，`DRT-0419` 为 0），
   且 72/72 个信号 pin 都在 HD 对应层轨道上，`MPL-0002` 不再出现。
-* 宏的接口 Liberty（`phase_meter_macro.lib`）只描述 pin/方向/电容/面积与 clock
-  属性，不含时序弧：PhaseMeter 的所有输入先进入同步链或边沿检测的第一级触发器，
-  输出在整片里由 50MHz 域在握手之后采样，接口全部是异步跨域。宏内部的 dspClock
-  寄存器到寄存器时序在宏 block 内签核，整片 STA 通过接口模型看到引脚负载/面积。
-  这不是 ETM；要做带内部时序弧的顶层 STA，需要额外的 ETM 提取，当前工具链没有。
+* 宏的接口 Liberty 现在是 `07_etm.tcl` 用 OpenROAD `write_timing_model` 从
+  最终布线 DB 提取的 ETM（`phase_meter_macro_ss/tt/ff.lib`）：输入引脚带
+  setup/hold 弧、输出引脚带 clock→output 弧，顶层 STA 因此能看到宏接口路径。
+  PhaseMeter 的输入在宏内先进入同步链/边沿检测的第一级触发器，输出由 50MHz
+  域在握手之后采样，所以接口仍是异步跨域：顶层的 `max_delay` 用一个慢时钟周期
+  约束这些弧，而不是逐沿同步检查。宏内部的 dspClock 寄存器到寄存器时序仍在宏
+  block 内按 `phase_meter_macro.sdc` 签核。
 
 混合流程默认 **675MHz / setup uncertainty 0.25ns**。默认宏利用率 **60%**、
 宏布局密度 0.58（`MACRO_DENSITY`）、宏 ABC 目标 1.7× 周期
-（`DPM_MACRO_ABC_TARGET_SCALE`）、顶层 `--macro-core-utilization 76`（core 190 /
-die 194）、4um channel：
+（`DPM_MACRO_ABC_TARGET_SCALE`）、顶层 `--macro-core-utilization 76`（core 200 /
+die 204）、4um channel：
 
 * 宏：综合 **435** 个 HS 单元（实例面积 7050.5um²）；布线后标准单元面积
   **8010um²（70%）**，footprint **108.4x108.4um（11750.6um²）**；详细布线
@@ -429,7 +436,7 @@ die 194）、4um channel：
 * 宏 MCMM（`06_report.log`，fresh process 从 final DB 重新读回）：ss setup
   **+0.115** / hold **+0.175**，tt +0.636 / +0.062，ff +0.821 / +0.022（ns），
   TNS 0。宏的 `reset` 端口由宏内部的 `ResetSynchronizerP` 重新同步到 `clock`
-  （异步置位、同步释放）。ss 最差 setup 仍是 FSM 的 `request → state_3`。
+  （异步置位、同步释放）。ss 最差 setup 是 FSM 的 `forceStop → state_3`。
   60% 利用率下 ss setup 比 50% 时（+0.096）更宽，是当前“ss setup ≥0.1ns、
   面积尽量小”的默认点。
 * 宏功耗（`06_report.log` 的 `report_power`；无 VCD/SAIF，使用默认活动率，
@@ -447,27 +454,29 @@ die 194）、4um channel：
   利用率扫描（50/60/65/70）见“PnR 调优开关与 PPA 扫描”；65% 以上 ss setup 掉到
   0.1ns 以下（+0.084/+0.068），不再满足签核目标。
 
-顶层（同一轮 `all --phasedet-macro`）：
+顶层（同一轮 `--phasedet-macro` 流程）：
 
-* core **190x190um**、die **194x194um**，宏固定在 (4.4,5.1)um（LOCKED/R0），
+* core **200x200um**、die **204x204um**，宏固定在 (4.4,5.1)um（LOCKED/R0），
   4um channel，72/72 信号 pin 在顶层 HD 轨道上；
-* route 后面积 **26296um²（74%）**，详细布线 DRC **0**、天线 **0**，
-  `PDN-0110` **0**（旧默认宏 119.6um 时有 4 条 VSS 边界缺 via）；
-  `check_power_grid` 报 VDD/VSS `PSM-0040`（全连通）；
-* 顶层 MCMM：ss setup **10.612** / hold **0.353**，tt 15.203 / 0.123，
-  ff 15.599 / **0.047**（ns）；顶层 setup 的 10ns 量级属正常：宏接口全部
-  false path，宏内部路径在宏 block 内签核；
-* 顶层功耗（不含宏内部）：ss **0.424mW**、tt 0.532mW、ff 0.676mW。
+* floorplan 时 HD 单元面积 15762.6um² + 宏 footprint 11750.6um²（合计
+  27513um²），route 后总面积 **28075um²（71%）**；详细布线 DRC **0**、天线 **0**，
+  `PDN-0110` **0**，`check_power_grid` 报 VDD/VSS `PSM-0040`（全连通）；
+* 顶层 MCMM：ss setup **10.438** / hold **0.250**，tt 14.934 / 0.109，
+  ff 16.632 / **0.055**（ns）；顶层 setup 的 10ns 量级属正常：宏接口由
+  `max_delay 20ns` 约束，宏内部路径仍在宏 block 内签核；
+* 顶层功耗（不含宏内部）：ss **0.481mW**、tt 0.598mW、ff 0.769mW。
 
 ### EST-0026 与最终报告
 
-宏路由现在是三个独立进程，最终报告不再复用布线进程的 GRT 状态：
+宏路由现在是四个独立进程，最终报告与 ETM 提取都不复用布线进程的 GRT 状态：
 
 * `04_grt.tcl`：full `global_route` + GRT 修复 + 预布线天线修复，写
   `macro_04_grt.odb` 与 guide；
 * `05_drt.tcl`：从 04 的 DB 新起进程，`detailed_route` + 天线修复 + filler，
   写 `final.odb`；
-* `06_report.tcl`：从 `final.odb` 再新起进程，`estimate_parasitics` 后报告。
+* `06_report.tcl`：从 `final.odb` 再新起进程，`estimate_parasitics` 后报告；
+* `07_etm.tcl`：同样从 `final.odb` 新起进程，用 `write_timing_model` 提取
+  ss/tt/ff 的 ETM Liberty。
 
 拆分前 `03_route.tcl` 在同一进程里做完全部三步。最终
 `estimate_parasitics -global_routing` 会先走 `grt::have_routes` →
@@ -504,13 +513,12 @@ EST-0026，hold 也从 +0.178 降到 +0.164。最终报告必须留在 06 的新
   里没有 HS 单元，也没有 PhaseMeter 的内部逻辑。
 * `asic/openroad/macro_top.tcl`：
   - 按“(HD 单元面积 + 宏 footprint) / `--macro-core-utilization` + 宏四周 channel”算
-    core，再用 `initialize_floorplan` 正常建 `unithd` 行；默认 76% 得到
-    **190um core**（die 194）；
+    core，再用 `initialize_floorplan` 正常建 `unithd` 行；默认 76% 对当前网表得到
+    **200um core**（die 204）；
   - RMP 需要把 `DPM_MACRO_MIN_CHANNEL` 降到 **4um** 才能收敛。4um 时宏放在
     `(4.4,5.1)-(112.8,113.5)um`（`LOCKED`/R0），72/72 个信号 pin 都在对应层
-    的顶层 HD 轨道上；190um core 上 RMP 会把 target_util 从 0.78 调到
-    0.9728（`MPL-0055`，不是失败）。core 再小（180um）会报 `MPL-0040`
-    （虚拟利用率 0.91），这是 die 194um 这条边界的来源；
+    的顶层 HD 轨道上；200um core 上 RMP 会把 target_util 从 0.78 调到
+    0.9205（`MPL-0055`，不是失败）。更小的 core 需要重新做 RMP/利用率扫描；
   - `pdn.tcl` 为宏加一个 `-grid_over_boundary` 的 macro PDN grid。宏的 met5
     电源引脚与顶层 met5 条带都是 1.6um 宽、13.6um 交错排列，两者相位差
     0.79um 时引脚接不上（详见下文“宏 PDN 的 met5 相位”）；`macro_top_met5_offset`
@@ -527,34 +535,33 @@ EST-0026，hold 也从 +0.178 降到 +0.164。最终报告必须留在 06 的新
   `07_gds.py`，顶层 `dpm_asic.gds` 里 `PhaseMeter` 是一个真实的 block cell。
 
 实测（顶层，混合流程默认 675MHz / uncertainty **0.25ns**，宏利用率 60% /
-顶层 core 利用率 76% / `--place-density 0.6`）：
+RMP 目标 `--macro-core-utilization 76`）：
 
-* core **190x190um**、die **194x194um**；HD 单元面积 13862.0um² + 宏
-  footprint 11750.6um²，design utilization **74%**；
+* core **200x200um**、die **204x204um**；floorplan 时 HD 单元面积 15762.6um² +
+  宏 footprint 11750.6um²（合计 27513um²），route 后总面积 **28075um²（71%）**；
 * 宏固定在 `(4.4,5.1)-(112.8,113.5)um`（`LOCKED`/R0），4um channel；
   信号 pin 在右侧/上侧，右/上仍有约 79um 给标准单元和布线；
-* route 后面积 **26296um²（74%）**，详细布线 DRC **0**、天线 **0**，
+* 详细布线 DRC **0**、天线 **0**，
   `DRT-0419` / `DRT-0073` / `GRT-0116` / `MPL-0002` 均为 **0**，
   `macroNoAp = 0`、`stdCellPinNoAp = 0`、`PDN-0110` **0**，
   `check_power_grid` 报 VDD/VSS `PSM-0040`（全连通）；
-* 顶层 MCMM：ss setup **10.612** / hold **0.353**，tt 15.203 / 0.123，
-  ff 15.599 / 0.047（ns）。顶层 setup 是 10.6ns 量级属正常：宏接口全部
-  false path，整片 STA 只看到 blackbox 的引脚；宏内部路径由宏自己的
-  `06_report.log` 签核。顶层 hold 最小 +0.047ns（ff），比 hold 二次修复之前
-  （+0.017ns）更宽；
+* 顶层 MCMM：ss setup **10.438** / hold **0.250**，tt 14.934 / 0.109，
+  ff 16.632 / **0.055**（ns）。顶层 setup 是 10.4ns 量级属正常：宏接口由
+  `max_delay 20ns` 约束，整片 STA 通过 ETM 看到接口弧；宏内部路径由宏
+  自己的 `06_report.log` 签核。顶层 hold 最小 +0.055ns（ff），三 corner 均为正；
 * 顶层功耗（`06_report.log` 的 `report_power`，黑盒宏内部功耗不计入）：
-  ss **0.424mW**、tt 0.532mW、ff 0.676mW；
-* GDS 从 die 194um 导出。
+  ss **0.481mW**、tt 0.598mW、ff 0.769mW；
+* GDS 从 die 204um 导出。
 
-拥堵：placement 的 routability final weighted congestion 为 **0.8195**
-（core 从 200um 收到 190um 后变紧）；全局布线与详细布线均无 `GRT-0116`
-拥塞告警，详细布线一次通过。
+拥堵：placement 的 routability final weighted congestion 为 **0.8052**；全局布线与
+详细布线均无 `GRT-0116` 拥塞告警，详细布线一次通过。
 
 ### 已知限制（硬宏）
 
-* 宏接口 Liberty 没有时序弧（原因见上），因此顶层 STA 不检查“宏输入到宏内部触发器”
-  或“宏时钟到宏输出”的路径；宏内部 dspClock 时序在宏 block 内单独签核。要做完整
-  层次化签核需要 ETM/Liberty 提取，当前流程没有实现。
+* ETM 的 setup/hold 弧对应宏内第一级同步触发器，不是要求顶层按同步时钟逐沿
+  检查；顶层用 `dpm_asic.sdc` 的 `max_delay` 限制“慢域 → 宏输入”和
+  “宏输出 → 慢域”的物理延迟（一个慢时钟周期）。宏内部 dspClock 的寄存器到
+  寄存器时序仍在宏 block 内单独签核。
 * 宏与整片的 LVS/IR/EM 由 `uv run dpm-asic-signoff --design macro675` 覆盖
   （顶层连线级 LVS、psm IR/EM，口径见「签核分析」）；宏的 met5 电源引脚仍由
   pdngen 的 `MacroEdgeConnectionStraps` 沿 met5 长到顶层 met4 条带上（详见
@@ -562,9 +569,9 @@ EST-0026，hold 也从 +0.178 降到 +0.164。最终报告必须留在 06 的新
 * 宏的 bus 引脚连接依赖 `macro_connect_bus_pins` 的网表端口名匹配；如果 RTL 的
   PhaseMeter 端口改名/改位宽，需要同步检查这个函数与 LEF/Liberty 的 pin 名。
 * 宏 footprint 108.4x108.4um（宏内标准单元 8010um²，70%），顶层 die
-  194um；route 后利用率 74%。顶层只有 190um core 时 routability 0.82，
-  再小一档（core 180um）会在 RMP 阶段报 MPL-0040；继续压缩 die 需要更激进的
-  宏/单元布局或更深层的层次化划分。
+  204um；route 后利用率 71%、routability 0.8052。当前 200um core 是默认 76%
+  按实际单元面积取整后的结果；继续压缩 die 需要重新做利用率/RMP 扫描，并可能
+  需要更激进的宏/单元布局或更深层的层次化划分。
 
 ## OpenROAD：floorplan、左右两边 IO 与利用率
 
@@ -777,7 +784,7 @@ uv run dpm-asic-flow gds --padframe
   stripe，避免 ring→grid 桥从 core 底部穿过宏；VDDC 的 met3 strap 偏移改成
   +1.4um，让 `via4_5` 的 1.6um met3 图形与 pad 的 met3 保持 >=0.3um（m3.2）。
 * **签核**：`dpm-asic-signoff --design padframe` 从 `final.def` 的 COMPONENTS
-  识别 PhaseMeter，自动补宏的 LEF/Liberty 并按 675MHz 口径做 LVS/IR/EM。
+  识别 PhaseMeter，自动补宏的 LEF/ETM Liberty 并按 675MHz 口径做 LVS/IR/EM。
 
 ![675MHz padframe floorplan](padframe/floorplan675.svg)
 
@@ -794,8 +801,8 @@ blackbox 与 HS 宏综合均通过）；下列 floorplan / route / 签核数据�
 * 宏 block（675MHz）：ss setup/hold **+0.115/+0.175ns**、tt
   **+0.636/+0.062ns**、ff **+0.821/+0.022ns**；宏 DRT DRC 0。
 * 顶层（50MHz 为主）：ss **+10.567/+0.527ns**、tt **+13.047/+0.193ns**、ff
-  **+13.543/+0.095ns**；`dspClock` 在顶层没有 launch/capture path（宏接口
-  Liberty 不含时序弧，675MHz 的寄存器到寄存器路径在宏 block 内签核）。
+  **+13.543/+0.095ns**；`dspClock` 在顶层只出现在跨域 `max_delay` 路径上，
+  675MHz 的寄存器到寄存器路径在宏 block 内签核（ETM 只提供接口弧）。
 * DRT DRC **0**、天线 **0**；GRT 寄生下 `repair_design` 修掉 1 条 max
   capacitance 违例后最终电气规则 0；`check_power_grid` 报 VDDC/VSS 所有形状
   连通（core-only 口径，删 pad 后）。
@@ -816,7 +823,7 @@ blackbox 与 HS 宏综合均通过）；下列 floorplan / route / 签核数据�
   时序以宏 block 的 +0.115ns（ss）为准。顶层时钟穿过 GPIO pad，pad 模型的
   `PAD->IN` 延迟是 1.0ns；真实芯片的 675MHz 时钟应使用专用高速时钟输入或
   片内 PLL，不能用普通 GPIO（见下面的电气模型限制）。
-* 顶层 PSM 不建模宏的电流（接口 Liberty 的功耗为 0），宏的 IR/EM 以宏 block
+* 顶层 PSM 不建模宏的电流（ETM Liberty 的功耗为 0），宏的 IR/EM 以宏 block
   自己的签核为准；顶层 IR/EM 只覆盖 padframe + HD 逻辑。
 * `pdngen` 在 VDDC/VSS core ring 的左边界报 22 条 `PDN-0110`（ring 的
   met4/met5 在该处没有插 via）；PSM 仍判定 VDDC/VSS 所有形状连通，DRT/DRC 0。
@@ -953,8 +960,21 @@ label/pin，`44` 多为 cut 或 implant，具体见下表（名称与含义取�
   SDC 用同一套规则把频率取整到整数 ps，综合的 ABC `-D` 与 SDC 周期因此一致；
 * setup uncertainty：纯 HD 默认 0.3ns，混合流程默认 0.25ns；hold uncertainty
   固定 0.1ns，时钟 transition 0.1ns；
-* 两个时钟按异步时钟组处理（`set_clock_groups -asynchronous`）：控制器内部用
-  `CdcToggleHandShake` 做跨域；
+* 两个时钟相位关系不固定，控制器用 `CdcToggleHandShake` 做跨域；时钟组用
+  `set_clock_groups -asynchronous -allow_paths` 声明，但跨域路径不能整组
+  false path。两个方向都用 `set_max_delay -ignore_clock_latency 20ns`（一个低速
+  时钟周期）限制数据路径：
+  - 慢→快：`request` / `responseReady` / `forceStop` 的翻转握手，以及准静态的
+    输入选择控制，在 `dspClock` 域第一级同步触发器处被采样；
+  - 快→慢：`responseValid` 与 32+32 位 `edgeCnt` / `phaseCnt` 结果在慢域响应
+    寄存器锁存。
+
+  `-ignore_clock_latency` 只量单元 + 布线延迟，不把两棵时钟树的插入延迟算进
+  20ns；异步 CDC 的 hold 没有意义，用 `set_false_path -hold` 单独关掉
+  （对应 Vivado 的 `set_max_delay -datapath_only 20ns`）。硬宏模式下 PhaseMeter
+  是 blackbox，但顶层会按 corner 读入 `07_etm.tcl` 提取的 ETM（输入 setup/hold
+  与 clock→output 弧），所以这两条 max_delay 同样覆盖宏引脚路径；宏内部
+  dspClock 时序仍在宏 block 内签核。
 * `extSig_*` / `intSig_*` / `srcLocked` / `resetn` 是不与采样时钟固定相位的异步输入，
   设为 false path，测量核内部有自己的同步链；
 * UART 从口按 `clock` 约束 2ns 输入/输出延迟，输出负载 0.05pF。
@@ -962,7 +982,7 @@ label/pin，`44` 多为 cut 或 implant，具体见下表（名称与含义取�
 ### MCMM 与三个 corner
 
 `asic/openroad/config.tcl` 同时读入 `ss_100C_1v60` / `tt_025C_1v80` /
-`ff_100C_1v95` 三套 HD liberty；硬宏模式再给每个 corner 加一份宏接口 Liberty，
+`ff_100C_1v95` 三套 HD liberty；硬宏模式再给每个 corner 加一份宏 ETM Liberty，
 用同一个 SDC mode 定义 `ss` / `tt` / `ff` 三个 scene，主优化场景为 `ss`。`dpm-asic-flow synth` 在综合前会用
 `dpm-prepare-pdk`（默认准备全部三个 corner）生成这些库；只跑 OpenROAD
 阶段时，`config.tcl` 会检查库是否存在并给出明确错误。`06_report.tcl` 的最终报告
@@ -1034,9 +1054,9 @@ MCMM 时序（`06_report` 从 final DB 重新读回，`set_propagated_clock` 已
 antenna 修复后的 hold 由 05_drt 开头的独立修复补修，最终 06_report 的 setup/hold 都为正。
 硬宏模式的信号 pin 分在右边 met3 + 上边 met2，分别重排到 HD met3/met2
 兼容的 1.36um/1.38um 网格；默认 4um channel 的 RMP 摆放后 72/72 个 pin
-都在对应层轨道上，因此没有 `MPL-0002`。190um core 上 RMP 会把 target_util
-从 0.78 调整到 0.9728，留下 `MPL-0055` 一条信息性告警。PDN 的 `PDN-0110` 与
-顶层 `DRT-0419` 在 190um core + 对齐 pin + met5 相位对齐后均为 0。
+都在对应层轨道上，因此没有 `MPL-0002`。200um core 上 RMP 会把 target_util
+从 0.78 调整到 0.9205，留下 `MPL-0055` 一条信息性告警。PDN 的 `PDN-0110` 与
+顶层 `DRT-0419` 在 200um core + 对齐 pin + met5 相位对齐后均为 0。
 
 ### UART 顶层（2026-12-01）
 
@@ -1172,9 +1192,8 @@ util 60 的宏本身时序更好，但旧流程在顶层 `05_drt` 的 `check_pow
   的实际摆放位置和方向实时计算，所以换 footprint/换 core 都不需要改常数。
 
 修好后 util 60（footprint 108.4um）的顶层 `PDN-0110` 为 0、`PSM-0040` 全连通、
-DRC/天线 0。顶层 core 也跟着压：180um core 会在 RMP 阶段报 `MPL-0040`，
-所以 die 停在 194um（core 190，route 后利用率 74%、routability 0.82，
-比 die 204um 的 66%/0.75 更紧但仍一次布通）。
+DRC/天线 0。当前网表在默认 76% 目标下得到 core 200um / die 204um，route 后
+利用率 71%、routability 0.8052，一次布通。
 
 ## 签核分析（DRC / LVS / IR / EM）
 
@@ -1219,16 +1238,19 @@ uv run dpm-asic-signoff --design macro675 --run-dir build/asic/signoff/macro675
 PATH 时依次用 `DPM_MAGIC`/`DPM_NETGEN` 与 `~/Toolchains/...`；magic 的规则文件从
 `--pdk-root`（默认 `~/open-pdks/sources`）取，LEF/liberty 从 `--pdk` 取。
 
-### 结果（当前 RTL 快照，ff corner / 1.8V）
+### 结果（本轮 675MHz + 此前 450MHz 快照，ff corner / 1.8V）
+
+675MHz 的宏与顶层列来自本轮 `uv run dpm-asic-signoff --design macro675` 重跑；
+450MHz 列沿用此前 `--design hd450` 快照。
 
 | 项目 | 450MHz 整片 HD | 675MHz 宏 block | 675MHz 顶层 |
 | ---- | -------------- | --------------- | ----------- |
 | magic DRC（顶层单元） | **0** | **0** | **0** |
 | KLayout DRC | **0** | **0** | **0** |
-| LVS | match（1623/1623 devices，1681/1681 nets） | match（438/438，442/442） | match（1177/1177，1297/1297） |
-| IR 最差压降 VDD / VSS | 0.328mV / 0.144mV（0.018% / 0.008%） | 1.07mV / 0.572mV（0.06% / 0.03%） | 0.035mV / 0.022mV（0.002% / 0.001%） |
-| psm 建模功耗 / `report_power` ff | 3.92mW / 8.40mW | 10.6mW / 18.8mW | 0.355mW / 0.676mW |
-| EM 最大分段电流 VDD / VSS | 0.264mA / 0.157mA | 0.757mA / 0.457mA | 0.018mA / 0.020mA |
+| LVS | match（1623/1623 devices，1681/1681 nets） | match（438/438，442/442） | match（1371/1371，1441/1441） |
+| IR 最差压降 VDD / VSS | 0.328mV / 0.144mV（0.018% / 0.008%） | 1.07mV / 0.572mV（0.06% / 0.03%） | 0.014mV / 0.023mV（0% / 0%） |
+| psm 建模功耗 / `report_power` ff | 3.92mW / 8.40mW | 10.6mW / 18.8mW | 0.285mW / 0.769mW |
+| EM 最大分段电流 VDD / VSS | 0.264mA / 0.157mA | 0.757mA / 0.457mA | 0.0184mA / 0.0185mA |
 
 padframe 当前快照（675MHz 叠加，`--design padframe`，ff corner；core
 `VDDC=1.8V`，IO `VDDIO=3.3V`。纯 HD padframe 的 450MHz 数字见「Padframe 模式」
@@ -1289,10 +1311,10 @@ DRC 都是 0，LVS 全部 match：
   `hd450`/`macro675` 的 DRC 0 同级。LVS 仅比对顶层
   连线，不做单元内部晶体管级比对；magic 的 cell 级 via/LEF 抽象计数不在顶层
   计数里。
-* 675MHz 混合流程（`--phasedet-macro`）两个 block 都收敛到 DRC/天线 0，但宏接口 Liberty
-  没有时序弧（接口全部异步），顶层 STA 不覆盖宏内部路径；宏内部 dspClock 时序单独
-  签核。另有宏 bus 引脚连接与宏 PDN 连接的限制，详见
-  「PhaseMeter HS 硬宏（675MHz 默认流程）」的「已知限制」。
+* 675MHz 混合流程（`--phasedet-macro`）两个 block 都收敛到 DRC/天线 0；顶层
+  现在通过宏 ETM 看到接口的 setup/hold 与 clock→output 弧，并用 `max_delay`
+  约束宏接口；宏内部 dspClock 时序仍在宏 block 内单独签核。另有宏 bus 引脚连接
+  与宏 PDN 连接的限制，详见「PhaseMeter HS 硬宏（675MHz 默认流程）」的「已知限制」。
 * IR/EM 由 `uv run dpm-asic-signoff` 用 OpenROAD psm 分析（`-source_type FULL`、
   psm 只建模部分电流、无封装模型、PDK 无 EM limit 可判），结果见「签核分析」；
   PDN 仍只是基本供电网格。

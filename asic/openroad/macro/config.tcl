@@ -38,6 +38,8 @@ set HS_FF_LIB [file join $BUILD sky130_fd_sc_hs__ff_100C_1v95.lib]
 set DESIGN   PhaseMeter
 set NETLIST  [file join $BUILD macro phase_meter_synth.v]
 set SDC      [file join $ASIC_DIR synth phase_meter_macro.sdc]
+# ETM 提取专用：去掉接口 false path，只种出 setup/hold 与 clock->output 路径。
+set ETM_SDC  [file join $ASIC_DIR synth phase_meter_macro_etm.sdc]
 set SITE     unit
 
 set FLOORPLAN_DEF [file join $MACRO_BUILD macro_01_floorplan.def]
@@ -49,7 +51,6 @@ set FINAL_DEF     [file join $MACRO_BUILD phase_meter_macro.def]
 set FINAL_DB      [file join $MACRO_BUILD phase_meter_macro.odb]
 set FINAL_NETLIST [file join $MACRO_BUILD phase_meter_macro.v]
 set MACRO_LEF     [file join $MACRO_BUILD phase_meter_macro.lef]
-set MACRO_LIB     [file join $MACRO_BUILD phase_meter_macro.lib]
 
 set DETAIL_ROUTE_DRC [file join $MACRO_BUILD macro_drc.rpt]
 set GLOBAL_ROUTE_GUIDE [file join $MACRO_BUILD macro_route.guide]
@@ -316,81 +317,14 @@ proc report_macro_stage {name} {
 }
 
 # ---------------------------------------------------------------------------
-# 硬宏的接口 Liberty 模型
+# 硬宏的 ETM（extracted timing model）
 # ---------------------------------------------------------------------------
-# PhaseMeter 的所有输入先进入同步链/边沿检测的第一级触发器，输出在整片里由
-# 50MHz 域握手采样：宏的接口全部是异步跨域，因此模型只描述引脚（方向、电容、
-# 时钟属性、面积），不含 setup/hold 或 clk->q 时序弧。宏内部的 dspClock 时序在
-# 宏自己的流程里签核（见 06_report.tcl 的 MCMM 报告），整片 STA 只需要看到这个
-# block 的物理/负载信息。
-#
-# 引脚名逐位给出（io_response_bits_edgeCnt[0] ...），与 LEF 抽象和顶层网表的
-# bus bit 名一致；Liberty 允许用带引号的 ID 表示这类名字。
-proc write_macro_liberty {} {
-    set block [ord::get_db_block]
-    set die [$block getDieArea]
-    set area [expr {double([$die xMax] - [$die xMin]) * double([$die yMax] - [$die yMin]) / 1000000.0}]
-    set fp [open $::MACRO_LIB w]
-    puts $fp "/* PhaseMeter sky130 HS 硬宏的接口模型（由 asic/openroad/macro/05_drt.tcl 生成）。"
-    puts $fp " * 只用于整片 STA/面积统计：宏接口全部是异步跨域，模型不含时序弧；"
-    puts $fp " * 宏内部 dspClock 时序在宏自己的流程里签核。 */"
-    puts $fp "library (phase_meter_macro) {"
-    puts $fp "  delay_model : table_lookup ;"
-    puts $fp "  time_unit : \"1ns\" ;"
-    puts $fp "  voltage_unit : \"1V\" ;"
-    puts $fp "  current_unit : \"1mA\" ;"
-    puts $fp "  capacitive_load_unit (1,pF) ;"
-    puts $fp "  leakage_power_unit : \"1nW\" ;"
-    puts $fp "  default_max_transition : 0.5 ;"
-    # 32 位计数结果按 bus 描述，Liberty 会展开成 io_response_bits_edgeCnt[0..31]，
-    # 与 LEF 抽象和顶层 DEF 的 bus bit 名一致（逐位 pin 名与 LEF 链接不上）。
-    puts $fp "  type (bus32) { base_type : array ; data_type : bit ; bit_width : 32 ; bit_from : 31 ; bit_to : 0 ; downto : true ; }"
-    puts $fp "  cell (PhaseMeter) {"
-    puts $fp [format "    area : %.3f ;" $area]
-    set pins {}
-    foreach bt [$block getBTerms] {
-        set name [$bt getName]
-        set io [$bt getIoType]
-        if {$io ne "INPUT" && $io ne "OUTPUT" && $io ne "INOUT"} {
-            continue
-        }
-        lappend pins [list $name [string tolower $io]]
-    }
-    set buses {}
-    set scalars {}
-    foreach pin $pins {
-        lassign $pin name dir
-        if {[regexp {^(.+)\[([0-9]+)\]$} $name -> base bit]} {
-            if {![dict exists $buses $base]} {
-                dict set buses $base [list $dir [list]]
-            }
-            set entry [dict get $buses $base]
-            dict set buses $base [list [lindex $entry 0] [linsert [lindex $entry 1] end [list $bit $dir]]]
-        } else {
-            lappend scalars $pin
-        }
-    }
-    dict for {base entry} $buses {
-        set dir [lindex $entry 0]
-        puts $fp "    bus ($base) {"
-        puts $fp "      bus_type : bus32 ;"
-        puts $fp "      direction : $dir ;"
-        puts $fp "    }"
-    }
-    foreach pin $scalars {
-        lassign $pin name dir
-        puts $fp "    pin ($name) {"
-        puts $fp "      direction : $dir ;"
-        if {$dir eq "input"} {
-            puts $fp "      capacitance : 0.01 ;"
-        }
-        if {$name eq "clock"} {
-            puts $fp "      clock : true ;"
-        }
-        puts $fp "    }"
-    }
-    puts $fp "  }"
-    puts $fp "}"
-    close $fp
-    puts "宏接口 Liberty 模型：$::MACRO_LIB（面积 [format %.1f $area]um²）"
-}
+# 宏内部的 dspClock 时序仍在宏 block 内按 phase_meter_macro.sdc 签核；
+# 07_etm.tcl 再从最终 ODB 提取三个 corner 的 ETM Liberty，供整片顶层 STA
+# 使用。ETM 含输入 setup/hold 与 clock -> output 弧，顶层因此能用
+# dpm_asic.sdc 的 max_delay 约束宏接口；提取专用约束见
+# phase_meter_macro_etm.sdc。
+set MACRO_LIB_SS [file join $MACRO_BUILD phase_meter_macro_ss.lib]
+set MACRO_LIB_TT [file join $MACRO_BUILD phase_meter_macro_tt.lib]
+set MACRO_LIB_FF [file join $MACRO_BUILD phase_meter_macro_ff.lib]
+set MACRO_LIBS [list $MACRO_LIB_SS $MACRO_LIB_TT $MACRO_LIB_FF]

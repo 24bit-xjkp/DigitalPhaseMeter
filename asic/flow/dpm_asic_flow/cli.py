@@ -47,7 +47,7 @@ dspClock 的目标频率由环境变量 ``DPM_DSP_FREQ_MHZ`` 决定（单位 MHz
 不带开关时 PhaseMeter 与全片一样映射到 sky130 HD（450MHz 交付路径）；
 ``--phasedet-macro`` 是 675MHz 的默认流程：PhaseMeter 单独做成 HS 硬宏、顶层保持
 HD（见 ``asic/README.md``）。该流程未显式设置时默认 ``DPM_DSP_FREQ_MHZ=675``、
-``DPM_CLOCK_UNCERTAINTY=0.25``，宏利用率 60%、顶层 core 190um（die 194um）。
+``DPM_CLOCK_UNCERTAINTY=0.25``，宏利用率 60%、顶层 core 200um（die 204um）。
 
 450MHz 收敛所用的 PnR 调优默认开启：布局阶段 2 次 anneal resynth、virtual CTS
 （skew 上限 0.05）、GRT critical nets 20%、``repair_timing -setup_margin 1.0
@@ -283,16 +283,31 @@ def rewrite_macro_instance(netlist: Path) -> None:
 
 
 def build_macro(paths: RepoPaths, pdk: Path) -> None:
-    """构建 PhaseMeter 硬宏：floorplan、布局、CTS、全局布线、详细布线、最终报告。"""
+    """构建 PhaseMeter 硬宏：floorplan、布局、CTS、全局布线、详细布线、最终报告、ETM 提取。"""
     need_file(paths.macro_dir / "phase_meter_synth.v")
-    log("构建 PhaseMeter 硬宏（HS：floorplan / 布局 / CTS / 全局布线 / 详细布线 / 最终报告）")
-    for script in ("01_floorplan.tcl", "02_place.tcl", "03_cts.tcl", "04_grt.tcl", "05_drt.tcl", "06_report.tcl"):
+    log("构建 PhaseMeter 硬宏（HS：floorplan / 布局 / CTS / 全局布线 / 详细布线 / 最终报告 / ETM 提取）")
+    for script in (
+        "01_floorplan.tcl",
+        "02_place.tcl",
+        "03_cts.tcl",
+        "04_grt.tcl",
+        "05_drt.tcl",
+        "06_report.tcl",
+        "07_etm.tcl",
+    ):
         stream(
             ["openroad", "-no_init", "-exit", str(paths.openroad_script_dir / "macro" / script)],
             paths.root,
             paths.macro_dir / f"{Path(script).stem}.log",
         )
-    for name in ("phase_meter_macro.def", "phase_meter_macro.lef", "phase_meter_macro.lib", "phase_meter_macro.v"):
+    for name in (
+        "phase_meter_macro.def",
+        "phase_meter_macro.lef",
+        "phase_meter_macro.v",
+        "phase_meter_macro_ss.lib",
+        "phase_meter_macro_tt.lib",
+        "phase_meter_macro_ff.lib",
+    ):
         need_file(paths.macro_dir / name)
     export_macro_gds(paths, pdk)
 
@@ -839,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  最终网表  : {paths.final_netlist}（门级，已去掉 filler/tapcell）", flush=True)
     if macro_mode():
         print(f"  宏 LEF    : {paths.macro_dir / 'phase_meter_macro.lef'}", flush=True)
-        print(f"  宏 Liberty: {paths.macro_dir / 'phase_meter_macro.lib'}", flush=True)
+        print(f"  宏 ETM    : {paths.macro_dir / 'phase_meter_macro_ss.lib'} 等 ss/tt/ff 三份", flush=True)
         print(f"  宏 DEF    : {paths.macro_dir / 'phase_meter_macro.def'}", flush=True)
         print(f"  宏 GDS    : {paths.macro_dir / 'phase_meter_macro.gds'}（如果 KLayout 可用）", flush=True)
     print(f"  最终 GDS  : {paths.openroad_dir / 'dpm_asic.gds'}（如果 KLayout 可用）", flush=True)

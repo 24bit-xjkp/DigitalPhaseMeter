@@ -98,7 +98,12 @@ if {[info exists ::env(DPM_PHASEDET_MACRO)] && [string trim $::env(DPM_PHASEDET_
     set MACRO_MODE 1
 }
 set MACRO_LEF [file join $BUILD macro phase_meter_macro.lef]
-set MACRO_LIB [file join $BUILD macro phase_meter_macro.lib]
+# 宏的 ETM 按 corner 分别提取，顶层三个 scene 各用一份；这样宏接口的
+# setup/hold 与 clock->output 弧带走对应 corner 的物理延迟。
+set MACRO_LIB_SS [file join $BUILD macro phase_meter_macro_ss.lib]
+set MACRO_LIB_TT [file join $BUILD macro phase_meter_macro_tt.lib]
+set MACRO_LIB_FF [file join $BUILD macro phase_meter_macro_ff.lib]
+set MACRO_LIBS [list $MACRO_LIB_SS $MACRO_LIB_TT $MACRO_LIB_FF]
 set MACRO_DESIGN PhaseMeter
 
 # ---------------------------------------------------------------------------
@@ -113,7 +118,7 @@ set IO_LIB [file join $BUILD sky130_fd_io_pads.lib]
 set SS_LIB [file join $BUILD sky130_fd_sc_hd__ss_100C_1v60.lib]
 set TT_LIB [file join $BUILD sky130_fd_sc_hd__tt_025C_1v80.lib]
 set FF_LIB [file join $BUILD sky130_fd_sc_hd__ff_100C_1v95.lib]
-# 顶层始终读 HD 库；硬宏模式再加宏的接口 Liberty，padframe 再加 OVTV2 pad
+# 顶层始终读 HD 库；硬宏模式再加宏的 ETM Liberty（按 corner 各一份），padframe 再加 OVTV2 pad
 # 的最小 Liberty 模型（PAD->IN / OUT->PAD 组合弧，三个 corner 共用；电源 pad
 # 没有时序弧，仍只从 LEF 链接）。padframe + 硬宏两种模式可以叠加，下面的
 # 列表按需追加，不再二选一。
@@ -122,10 +127,10 @@ set TT_LIBS [list $TT_LIB]
 set FF_LIBS [list $FF_LIB]
 set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB]
 if {$MACRO_MODE} {
-    lappend SS_LIBS $MACRO_LIB
-    lappend TT_LIBS $MACRO_LIB
-    lappend FF_LIBS $MACRO_LIB
-    lappend ALL_LIBS $MACRO_LIB
+    lappend SS_LIBS $MACRO_LIB_SS
+    lappend TT_LIBS $MACRO_LIB_TT
+    lappend FF_LIBS $MACRO_LIB_FF
+    lappend ALL_LIBS {*}$MACRO_LIBS
 }
 if {$PADFRAME} {
     lappend SS_LIBS $IO_LIB
@@ -347,7 +352,7 @@ foreach lib $ALL_LIBS {
     }
 }
 if {$MACRO_MODE} {
-    foreach path [list $MACRO_LEF $MACRO_LIB] {
+    foreach path [concat [list $MACRO_LEF] $MACRO_LIBS] {
         if {![file exists $path]} {
             error "缺少 PhaseMeter 硬宏产物 $path。请先运行 `uv run dpm-asic-flow synth --phasedet-macro`（或 floorplan 阶段，它会自动构建宏）。"
         }

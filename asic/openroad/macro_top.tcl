@@ -5,7 +5,7 @@
 #   1. 按“（HD 单元面积 + 宏 footprint）/ 利用率 + 宏四周通道”算 core 面积，
 #      否则 initialize_floorplan 只按标准单元面积给宏留位置；
 #   2. 建立 HD 的 0.46/0.34 轨道（宏内部用自己的 0.48/0.37 HS 网格）；
-#   3. 用 Hier-RTLMP 自动摆放：0.5 宏 / 0.75 顶层 / 4um channel 时 core
+#   3. 用 Hier-RTLMP 自动摆放：默认 target_util 0.78 / 4um channel 得到 core
 #      200um、die 204um；4um 是当前 PDN 下能收敛且无 PDN-0110 的点。宏模式
 #      只保留这条 RMP 路径，不再提供手动摆放。
 #
@@ -219,9 +219,8 @@ proc macro_top_floorplan {} {
 
     # 宏四周留 channel，供顶层布线进出引脚；再给 core 留 CORE_SPACE 边距。
     # 宏面积也计入利用率，避免只按 HD 面积算出的 core 在物理上不可行。
-    # 默认 76 对应 190um core（die 194），是宏缩到 108.4um 后能收敛的最小 core：
-    # 180um core（利用率 85%）在 RMP 阶段报 MPL-0040（虚拟利用率 0.91），
-    # 190um core 的最终利用率 74%、routability 0.82，DRC/天线 0。
+    # 默认 76 按当前网表（HD 单元面积 + 宏 footprint）取整得到 200um core
+    # （die 204）；route 后利用率 71%、routability 0.8052，DRC/天线 0。
     set top_util [env_int DPM_MACRO_TOP_UTILIZATION 76]
     if {$top_util <= 0 || $top_util >= 100} {
         error "DPM_MACRO_TOP_UTILIZATION 必须在 (0,100)，收到 $top_util"
@@ -238,7 +237,10 @@ proc macro_top_floorplan {} {
                                           [expr {$die_side - $::CORE_SPACE}] \
                                           [expr {$die_side - $::CORE_SPACE}]] \
                          -site $::SITE
-    source [file join $::ASIC_DIR openroad tracks.tcl]
+    # 轨道由调用方（01_floorplan.tcl）在三个 floorplan 分支之后统一建立。
+    # 这里不要再 source tracks.tcl：重复 make_tracks 会为同一层加第二套
+    # 完全相同的轨道，place_pins 因此得到两份坐标相同的 slot，匈牙利匹配
+    # 把不同 pin 分到重复 slot，checkPinPlacement 报 PPL-0106/PPL-0107。
 }
 
 # 用 OpenROAD Hier-RTLMP 自动摆放宏。位置、朝向和 channel 全部由 RMP 决定；
@@ -252,8 +254,8 @@ proc macro_top_place {} {
 
     # RMP 的 target_util 是标准单元簇的目标利用率，不是最终整片利用率。
     # 本设计标准单元少、宏占比大，core 越小需要的 target_util 越高：
-    # 190um core（默认）用 0.78 收敛（宏在 (4.4,5.1)，会有一条 MPL-0055
-    # “把利用率调到 0.97”的提示，不是失败）；target_util 0.70 时虚拟利用率
+    # 200um core（默认）用 0.78 收敛（宏在 (4.4,5.1)，会有一条 MPL-0055
+    # “把利用率调到 0.92”的提示，不是失败）；target_util 0.70 时虚拟利用率
     # 过高会报 MPL-0048。
     # 右侧/上侧 pin 布局下，200um core 时 14um channel 会因虚拟利用率
     # 过高报 MPL-0040；4um 可以收敛，且 PDN-0110 为 0。12/10/8/6um 虽能摆
