@@ -29,7 +29,7 @@ namespace
 {
     using namespace verilator_utils;
     using dut_t = UartRxVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// 主时钟周期：20ns（50MHz），与 Config.asic.clockFrequency 对应
     constexpr auto period{20_ns};
@@ -153,7 +153,9 @@ TEST_SUITE("UartRx")
         // 改变复位后到起始沿之间的空闲周期数，等价于扫描接收分频器相对起始沿的相位
         const auto idle_cycles{GENERATE(0zu, 9zu, 18zu, 27zu)};
 
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name(std::format("UartRx.good.{}", idle_cycles));
         port_t port{ctx.dut()};
 
@@ -204,7 +206,9 @@ TEST_SUITE("UartRx")
 
     TEST_CASE("consecutive frames each produce one valid pulse without downstream handshake")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartRx.consecutive");
         port_t port{ctx.dut()};
 
@@ -253,7 +257,9 @@ TEST_SUITE("UartRx")
 
     TEST_CASE("frame with a low stop bit is discarded and the next frame is received")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartRx.framing_error");
         port_t port{ctx.dut()};
 
@@ -300,7 +306,9 @@ TEST_SUITE("UartRx")
 
     TEST_CASE("short glitch on the idle line is rejected")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartRx.glitch");
         port_t port{ctx.dut()};
 

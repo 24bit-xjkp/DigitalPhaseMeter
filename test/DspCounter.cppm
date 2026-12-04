@@ -35,7 +35,7 @@ export namespace dsp_counter_test
     constexpr inline auto period{4_ns};
 
     /// 上下文选项：时间精度取 ns，所有等待时长都是整数纳秒。
-    constexpr inline dut_context_option ctx_opt{.time_precision = verilator_time_unit::ns};
+    constexpr inline dut_context_option ctx_opt{.coverage = true, .time_precision = verilator_time_unit::ns};
 
     /// DUT 端口包装。两个实现只有 clock / io_clear / io_enable / io_value 四个功能端口；
     /// 生成 SV 里虽然声明了隐式 `reset`，但 DspCounter 的计数寄存器全部由 `io_clear` 复位，
@@ -211,7 +211,7 @@ export namespace dsp_counter_test
     template <typename dut_t>
     void run_enable_clear(std::uint64_t settle, std::uint64_t clear_edges, std::uint64_t block_mask)
     {
-        dut_context<dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name("DspCounter.enable_clear");
         port_t port{ctx.dut()};
         ctx.add_task(generate_clock(port.clock, period));
@@ -224,7 +224,7 @@ export namespace dsp_counter_test
     template <typename dut_t>
     void run_carry_after_disable(std::uint64_t settle)
     {
-        dut_context<dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name("DspCounter.carry_after_disable");
         port_t port{ctx.dut()};
         ctx.add_task(generate_clock(port.clock, period));
@@ -237,7 +237,7 @@ export namespace dsp_counter_test
     template <typename dut_t>
     void run_cross_boundary(std::uint64_t settle, std::uint64_t clear_edges)
     {
-        dut_context<dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name("DspCounter.past_16bit");
         port_t port{ctx.dut()};
         ctx.add_task(generate_clock(port.clock, period));

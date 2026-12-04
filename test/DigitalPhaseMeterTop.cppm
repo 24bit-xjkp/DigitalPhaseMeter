@@ -109,7 +109,7 @@ export namespace dpm_top_test
     [[nodiscard]] constexpr std::uint32_t bit_mask(std::uint32_t index) { return 1u << index; }
 
     /// 上下文选项：时间精度取 ns，所有等待时长都是整数纳秒。
-    constexpr inline dut_context_option ctx_opt{.time_precision = verilator_time_unit::ns};
+    constexpr inline dut_context_option ctx_opt{.coverage = true, .time_precision = verilator_time_unit::ns};
 
     /// 用例需要的时钟集合（forceStop 用例故意不生成外部输入，用它的「无边沿」状态）。
     struct clock_set
@@ -822,7 +822,7 @@ export namespace dpm_top_test
     template <typename bench_t>
     void run_case(std::string_view base_name, clock_set clocks, task<void> (*scenario)(port_t&, bus_t&))
     {
-        dut_context<typename bench_t::dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<typename bench_t::dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name(base_name);
         bench_t bench{ctx.dut()};
 

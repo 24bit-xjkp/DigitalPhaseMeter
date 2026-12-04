@@ -31,7 +31,7 @@ namespace
     using namespace verilator_utils;
     using namespace dpm_top_test;
     using dut_t = DigitalPhaseMeterTopVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// IP 在 BD 里的基地址（`vivado/create_bd.tcl` 的 M00_AXI → 0x43C0_0000）。
     ///

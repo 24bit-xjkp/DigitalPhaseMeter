@@ -1,5 +1,6 @@
 local verilator_options = {
-    "--trace-fst", { "--x-assign", "unique" }, { "--x-initial", "unique" }, "-Wno-SYMRSVDWORD", "-DENABLE_INITIAL_REG_"
+    "--trace-fst", { "--x-assign", "unique" }, { "--x-initial", "unique" }, "-Wno-SYMRSVDWORD", "-DENABLE_INITIAL_REG_",
+    "--coverage"
 }
 local test_args = { "+verilator+rand+reset+2", "-fc" }
 

@@ -26,7 +26,7 @@ namespace
 {
     using namespace verilator_utils;
     using dut_t = UartTxVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// 主时钟周期：20ns（50MHz），与 Config.default.clockFrequency 对应
     constexpr auto period{20_ns};
@@ -63,7 +63,9 @@ TEST_SUITE("UartTx")
 {
     TEST_CASE("8N1 frame, bit order and ready handshake")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartTx.921600_8N1");
         port_t port{ctx.dut()};
 

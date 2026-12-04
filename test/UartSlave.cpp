@@ -32,7 +32,7 @@ namespace
 {
     using namespace verilator_utils;
     using dut_t = UartSlaveVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// 主时钟周期：20ns（50MHz），与 Config.default.clockFrequency 对应
     constexpr auto period{20_ns};
@@ -141,7 +141,9 @@ TEST_SUITE("UartSlave")
 {
     TEST_CASE("reset keeps both command channels idle and the UART line high")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartSlave.reset");
         port_t port{ctx.dut()};
 
@@ -193,7 +195,9 @@ TEST_SUITE("UartSlave")
 
     TEST_CASE("write command assembles address, strobe and little-endian data")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartSlave.write");
         port_t port{ctx.dut()};
 
@@ -311,7 +315,9 @@ TEST_SUITE("UartSlave")
 
     TEST_CASE("read command forwards the address and returns the word LSB-first")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartSlave.read");
         port_t port{ctx.dut()};
 
@@ -438,7 +444,9 @@ TEST_SUITE("UartSlave")
 
     TEST_CASE("read and write transactions can be interleaved in one session")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("UartSlave.mixed");
         port_t port{ctx.dut()};
 

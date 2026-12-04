@@ -37,7 +37,7 @@ export namespace phase_meter_test
     /// 每轮完整握手的轮数：第二轮验证「每次启动都会重新武装发送逻辑」
     constexpr inline std::size_t rounds{2zu};
     /// 上下文选项：时间精度取 ns，所有等待时长都是整数纳秒。
-    constexpr inline dut_context_option ctx_opt{.time_precision = verilator_time_unit::ns};
+    constexpr inline dut_context_option ctx_opt{.coverage = true, .time_precision = verilator_time_unit::ns};
 
     /// DUT 端口包装。
     ///
@@ -218,7 +218,7 @@ export namespace phase_meter_test
     template <typename dut_t>
     void run_stop_response_once()
     {
-        dut_context<dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name("PhaseMeter.stop_response_once");
         port_t port{ctx.dut()};
 
@@ -249,7 +249,7 @@ export namespace phase_meter_test
     template <typename dut_t>
     void run_force_stop(std::uint64_t clear_latency)
     {
-        dut_context<dut_t, verilator::VerilatedFstC, false> ctx{ctx_opt};
+        dut_context<dut_t, verilator::VerilatedFstC> ctx{ctx_opt};
         ctx.set_base_name("PhaseMeter.force_stop");
         port_t port{ctx.dut()};
 

@@ -24,7 +24,7 @@ namespace
 {
     using namespace verilator_utils;
     using dut_t = ClockDividerVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// 输入时钟周期：2ns（500MHz）。ns 精度下周期必须取偶数，半周期才能是整数纳秒
     constexpr auto period{2_ns};
@@ -54,7 +54,9 @@ TEST_SUITE("ClockDivider")
 {
     TEST_CASE("output pulses for one cycle every dithered divide period")
     {
-        dut_context_t ctx{{.time_precision = verilator_time_unit::ns}};
+        dut_context_t ctx{
+            {.coverage = true, .time_precision = verilator_time_unit::ns}
+        };
         ctx.set_base_name("ClockDivider.divide_33_333");
         port_t port{ctx.dut()};
 

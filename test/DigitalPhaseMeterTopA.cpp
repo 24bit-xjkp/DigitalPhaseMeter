@@ -39,7 +39,7 @@ namespace
     using namespace verilator_utils;
     using namespace dpm_top_test;
     using dut_t = DigitalPhaseMeterTopAVerilator;
-    using dut_context_t = dut_context<dut_t, VerilatedFstC, false>;
+    using dut_context_t = dut_context<dut_t, VerilatedFstC>;
 
     /// 主时钟周期：20ns（50MHz），与 Config.asic 的 clockFrequency 对应
     constexpr auto period{20_ns};
