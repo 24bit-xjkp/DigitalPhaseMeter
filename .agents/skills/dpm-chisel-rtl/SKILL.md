@@ -318,14 +318,17 @@ object EmitDspCounterA extends Main(using Config.asic):
   RSTP（同步复位）+ CEP（时钟使能），使能/清零由**寄存器直接**驱动控制脚。用
   `addAttribute(cnt, """use_dsp = "yes"""")` 显式要求 DSP，避免综合器换成 fabric 实现。
 - **ASIC 分段计数器的 clear 走每段寄存器的异步复位端，并按段错开**：`DspCounter` 在
-  `Platform.ASIC` 下给每个 block 的 `RegInit` 用 `withReset(io.clear.asAsyncReset)` 包一层
-  （FPGA 仍用 `io.clear` 的同步复位，DSP48E1 只有 RSTP）。sky130 HD 没有同步复位触发器，同步
-  清零会被 `DFFLEGALIZE` 拆成「D 端清零 mux + `dfxtp`」，把 `clear` 的扇出压进每条计数器 D 路径
-  （450MHz、0.3ns uncertainty 下实测最差路径就是 `clearCnt → edgeCnt[18]`）；改成异步复位后
-  计数寄存器直接映射成 `dfrtp` 的复位端，D 路径只剩段内加法器，`clear` 变成复位脚上的
-  recovery/removal 检查。675MHz 硬宏里如果同一个 `clear` 同时驱动全部 16 段的 RESET_B，
-  recovery 仍会与 FSM 路径并列成为最差（`clearCnt → cnt_23/RESET_B`，+0.068ns），所以 RTL 再
-  把 clear 按段错开：block i 的复位端接 `clear` 延迟 i 拍的版本（`ShiftRegisters`，depth-1 级）。
+  `Platform.ASIC` 下把 clear 延迟链做成**低有效**：`lowClear = !io.clear`，链上存
+  `lowClear`，block i 的 `RegInit` 用 `withReset((!clear).asAsyncReset)` 包一层
+  （block0 仍直接用 `io.clear`；FPGA 用 `io.clear` 的同步复位，DSP48E1 只有 RSTP）。
+  这样综合后链寄存器的 Q 直接接 `dfrtp` 的 `RESET_B`，每级不再需要一个反相器；
+  sky130 HD 没有同步复位触发器，同步清零会被 `DFFLEGALIZE` 拆成「D 端清零 mux +
+  `dfxtp`」，把 `clear` 的扇出压进每条计数器 D 路径。早期 450MHz 整片实验里
+  `clearCnt → edgeCnt[18]` 是 D 路径最差；改成异步复位后 D 路径只剩段内加法器，
+  `clear` 变成复位脚上的 recovery/removal 检查。675MHz 硬宏里如果同一个 `clear`
+  同时驱动全部 16 段的 RESET_B，recovery 仍会与 FSM 路径并列成为最差
+  （`clearCnt → cnt_23/RESET_B`，+0.068ns），所以 RTL 再把 clear 按段错开：block i
+  的复位端接 `clear` 延迟 i 拍的版本（`ShiftRegisters`，depth-1 级）。
   **代价**：完整 32 位输出要等 `depth - 1` 拍才全部归零，测试/调用方不能按「clear 当拍归零」
   断言。进位寄存器用无复位的 `RegNext`，不清零；clear 在 idle 保持期间它们随段寄存器归零自然清零。
 - **ASIC 分段计数器的 `io.value` 直接取段寄存器，没有输出对齐延迟链**：段间进位是寄存的，
@@ -336,14 +339,12 @@ object EmitDspCounterA extends Main(using Config.asic):
   再挂对齐用 `ShiftRegister`（旧实现），也不要在计数过程中直接断言完整输出等于已计拍数——
   跨段进位拍附近它会短暂偏低（只有最低段逐拍准确）。另外，分段 clear 让完整输出在 clear
   置起后也要 `depth - 1` 拍才归零，测试必须等满这段再断言 0（见 `dpm-verilator-testing`）。
-  段宽决定段内加法器深度：级数 8（4 位段）时 450MHz 还差 0.04~0.10ns，16（2 位段）时
-  0.3ns uncertainty 下已收敛（+0.06ns 量级）；再加级数会让进位寄存器（FF）变多，收益递减，
-  且 `bitsPerBlock` 至少 2 位是 RTL 里的约束。
+  段宽决定段内加法器深度：16 段（2 位段）在 675MHz 宏里已收敛；再加级数会让进位寄存器
+  （FF）变多，收益递减，且 `bitsPerBlock` 至少 2 位是 RTL 里的约束。
 - **边沿检测器的组合触发要打一拍再进 FSM/使能译码**：3 级同步链最后一级 → 组合触发脉冲 → FSM 两级
   LUT 是一条 0.188~0.212ns 余量的路径。给**五条**边沿检测输出（sig1 / sig2 / request / responseReady /
   forceStop）统一加一级 `RegNext` 后：检测器输出只驱动本地触发器，FSM 输入来自寄存器。`forceStop`
-  曾漏掉这一拍，结果成为 450MHz、0.3ns uncertainty 下 WNS -0.124ns 的路径（ASIC 实测，加寄存器后
-  该路径消失）。因为五路整体晚 1 个高速周期，`pulseSig1Valid` / `pulseSig2Valid` / `phaseCntEnable`
+  曾漏掉这一拍，在早期 450MHz 整片实验里成为 WNS -0.124ns 的路径（加寄存器后该路径消失）。因为五路整体晚 1 个高速周期，`pulseSig1Valid` / `pulseSig2Valid` / `phaseCntEnable`
   之间的相对时序与相位计数窗口长度不变，握手只是多 1 拍；计数器停止后冻结、慢域握手完成后才锁存，
   读数不变（顶层用例与加流水前逐条 diff 为空、Verilator Controller 用例全过）。
 - **派生运算放到低速域，高速域只留「取寄存器 → 比较/计数」**：只要一个值在配置期算得出来，

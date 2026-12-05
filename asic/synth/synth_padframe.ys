@@ -1,8 +1,8 @@
-# DigitalPhaseMeterPadFrame 的 Yosys ASIC 综合脚本（sky130 HD；可叠加 PhaseMeter
+# DigitalPhaseMeterPadFrame 的 Yosys ASIC 综合脚本（sky130 HD 顶层 + PhaseMeter
 # HS 硬宏）。
 #
-# 与 synth.ys 的默认整片 HD 流程共用同一套映射/ABC/常量处理（map.tcl、
-# abc_targets.tcl、check_libs.tcl），区别只有前端：
+# 与 synth.ys 共用同一套映射/ABC/常量处理（map.tcl、check_libs.tcl），
+# 区别只有前端：
 #   * 只读 Chisel 生成的 padframe 产物（`./mill emit DigitalPhaseMeterPadFrame`），
 #     顶层是 DigitalPhaseMeterPadFrame；不再有手写的 wrapper Verilog；
 #   * IO pad 先用 dpm-prepare-pdk 从 PDK LEF 生成到
@@ -15,9 +15,9 @@
 #   * 电源/地 pad 在 Chisel 里没有逻辑端口（只有版图上的电源/地引脚），`synth`
 #     会把它们当未使用实例删掉；这里在综合前给它们打 `keep` 属性，保留到
 #     OpenROAD 的 LEF 链接与 global connect；
-#   * --padframe --phasedet-macro 时 map.tcl 把 PhaseMeter 转成 blackbox、其余
-#     逻辑仍映射到 HD；宏由 synth_macro.ys 单独综合成 HS 网表，本脚本的输出
-#     在 PhaseMeter 实例处留一个端口壳，OpenROAD 从宏 LEF/Liberty 链接。
+#   * map.tcl 把 PhaseMeter 转成 blackbox、其余逻辑仍映射到 HD；宏由
+#     synth_macro.ys 单独综合成 HS 网表，本脚本的输出在 PhaseMeter 实例处留
+#     一个端口壳，OpenROAD 从宏 LEF/Liberty 链接。
 #
 # 运行入口：`uv run dpm-asic-flow synth --padframe`（之后各阶段继续用
 # `--padframe` 选择 Padframe 顶层/IO LEF/SDC）。

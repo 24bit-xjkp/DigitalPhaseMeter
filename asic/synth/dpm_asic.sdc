@@ -1,16 +1,16 @@
 # DigitalPhaseMeterTop ASIC（sky130 HD）时序约束
 #
-# 时钟说明：RTL 不规定频率。FPGA 版本里 dspClock 由 PL 内 MMCM 从 50MHz 倍频到
-# 450MHz；ASIC 默认与 FPGA 同频（450MHz / 2.222ns），两个时钟分别为：
+# 时钟说明：RTL 不规定频率。ASIC 流程固定 675MHz（1.481ns）宏实现，两个时钟
+# 分别为：
 #   * clock    : 50MHz（20ns），对应 PS 的 FCLK_CLK0，固定不变；
-#   * dspClock : 测量通路的 ASIC 频率，由环境变量 DPM_DSP_FREQ_MHZ 决定
-#                （默认 450MHz）。`dpm-asic-flow` 用同一个变量、同一套取整规则
-#                算出 Yosys ABC 的 -D（整数 ps），所以综合与 OpenROAD 始终一致。
+#   * dspClock : PhaseMeter 硬宏的测量频率，由环境变量 DPM_DSP_FREQ_MHZ 决定
+#                （默认 675MHz）。`dpm-asic-flow` 用同一个变量、同一套取整规则
+#                算出宏综合的 ABC -D（整数 ps），所以综合与 OpenROAD 始终一致。
 # 要评估其他频率只 export 这个变量即可，不需要改本文件。
 
 set_units -time ns -capacitance pF -resistance kOhm
 
-set DSP_FREQ_MHZ 450
+set DSP_FREQ_MHZ 675
 if {[info exists ::env(DPM_DSP_FREQ_MHZ)] && [string trim $::env(DPM_DSP_FREQ_MHZ)] ne ""} {
     set DSP_FREQ_MHZ [string trim $::env(DPM_DSP_FREQ_MHZ)]
 }
@@ -26,9 +26,9 @@ set SLOW_PERIOD 20.0
 create_clock -name clock -period $SLOW_PERIOD [get_ports clock]
 create_clock -name dspClock -period [expr {$DSP_PERIOD_PS / 1000.0}] [get_ports dspClock]
 
-# setup uncertainty 可由 DPM_CLOCK_UNCERTAINTY 覆盖；单独跑 Tcl 时默认 0.3ns，
-# `dpm-asic-flow --phasedet-macro` 混合流程默认 0.25ns；hold 固定 0.1ns。
-set CLOCK_UNCERTAINTY 0.3
+# setup uncertainty 可由 DPM_CLOCK_UNCERTAINTY 覆盖；单独跑 Tcl 时默认 0.25ns，
+# `dpm-asic-flow` 也默认导出 0.25ns；hold 固定 0.1ns。
+set CLOCK_UNCERTAINTY 0.25
 if {[info exists ::env(DPM_CLOCK_UNCERTAINTY)] && [string trim $::env(DPM_CLOCK_UNCERTAINTY)] ne ""} {
     set CLOCK_UNCERTAINTY [string trim $::env(DPM_CLOCK_UNCERTAINTY)]
 }

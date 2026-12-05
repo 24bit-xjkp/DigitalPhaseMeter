@@ -103,6 +103,44 @@ proc macro_top_met5_offset {} {
     return [expr {$offset / 1000.0}]
 }
 
+# 顶层 met4 条带的偏移量（um，从 core 原点起算）。
+#
+# 宏的 met5 电源引脚是横跨整个宏宽度的长条，宏右侧边缘最近的一条顶层 met4
+# 条纹负责把它接出去。顶层 met4 的 VDD/VSS 按半节距交错：VSS 中心 =
+# core_xMin + offset + k*27.14，VDD 中心 = VSS + 13.57。如果宏右边缘正好落在
+# 某条 VDD 条纹的内部（例如宏 footprint 从 108.4um 缩到 106.3um 后，右边缘
+# 110.7um 落在 110.06..111.66um 的 VDD 条纹里），MacroEdgeConnectionStrap
+# 只有 0.64um 的搭接宽度，放不下 1.6um 的 via，05_drt 的 check_power_grid
+# 会报 PSM-0069。
+#
+# 这里不改宏的摆放，也不依赖具体 footprint：直接按宏右边缘反算 met4 相位，
+# 让最近的一条 VDD 条纹整体位于宏右边缘外侧（西边留 0.05um），宏电源引脚
+# 沿 met5 向东生长时能完整覆盖 1.6um 的条纹，via 自然放得下。offset 仍取
+# [0, 27.14) 区间，顶层核心 PDN 的条带间距/覆盖率不变。
+proc macro_top_met4_offset {} {
+    set block [ord::get_db_block]
+    set inst [macro_top_instance]
+    set core [$block getCoreArea]
+    set bbox [$inst getBBox]
+    set edge [$bbox xMax]
+    set core_x [$core xMin]
+
+    # 与 pdn.tcl 的 met4 条带参数保持一致：pitch 27.14um、半节距 13.57um、
+    # 条带宽度 1.6um；clearance 是宏边缘到 VDD 条纹西边缘的最小间距。
+    set pitch 27140
+    set half_pitch 13570
+    set half_width 800
+    set clearance 50
+    set target [expr {$edge + $half_width + $clearance}]
+    set offset [expr {($target - $core_x - $half_pitch) % $pitch}]
+    if {$offset < 0} {
+        set offset [expr {$offset + $pitch}]
+    }
+    puts [format "==> 宏模式 met4 条带偏移：%.3fum（宏右边缘 %.3fum，目标 VDD 条纹中心 %.3fum）" \
+              [expr {$offset / 1000.0}] [expr {$edge / 1000.0}] [expr {$target / 1000.0}]]
+    return [expr {$offset / 1000.0}]
+}
+
 
 # 顶层网表里宏实例的 bus 端口（io_response_bits_edgeCnt / phaseCnt）不会自动
 # 连到 LEF 的逐位 pin（io_response_bits_edgeCnt[0] ...）：OpenROAD 对未定义模块

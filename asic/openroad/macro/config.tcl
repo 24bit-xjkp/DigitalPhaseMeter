@@ -206,7 +206,7 @@ if {$MACRO_GRT_CRITICAL_NETS < 0 || $MACRO_GRT_CRITICAL_NETS > 100} {
 
 foreach path [list $HS_TECH_LEF $HS_CELL_LEF $HS_SS_LIB $HS_TT_LIB $HS_FF_LIB $NETLIST $SDC] {
     if {![file exists $path]} {
-        error "缺少 $path。请先运行 `uv run dpm-asic-flow synth --phasedet-macro` 准备宏网表与 PDK 派生文件。"
+        error "缺少 $path。请先运行 `uv run dpm-asic-flow synth` 准备宏网表与 PDK 派生文件。"
     }
 }
 

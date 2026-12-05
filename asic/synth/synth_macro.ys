@@ -1,6 +1,6 @@
 # PhaseMeter 的 sky130 HS 硬宏（hard macro）综合脚本
 #
-# 入口：由 `dpm-asic-flow synth --phasedet-macro` 在仓库根目录调用
+# 入口：由 `dpm-asic-flow synth` 在仓库根目录调用
 #     yosys -l build/asic/macro/yosys_macro.log -s asic/synth/synth_macro.ys
 #
 # 与整片综合（synth.ys）的区别：
@@ -13,7 +13,7 @@
 #   * 宏的时序约束、规模与端口约定见 asic/synth/phase_meter_macro.sdc 与
 #     asic/README.md 的“PhaseMeter HS 硬宏”一节。
 
-# 文件表由 `dpm-asic-flow synth --phasedet-macro` 从
+# 文件表由 `dpm-asic-flow synth` 从
 # build/chisel/PhaseMeterA/filelist.f 过滤得到（去掉 verification/ 断言）。
 read_slang --std 1800-2023 --single-unit -F build/asic/synth/filelist_macro.f
 

@@ -25,7 +25,7 @@
 
 HS 单元的 site 是 ``unit``（0.48 x 3.33um），HD 是 ``unithd``（0.46 x 2.72um）；
 两者的行高/行宽与金属轨道间距都不同，不能在同一套标准单元行网格里混排。流程把
-PhaseMeter 单独做成 HS hard macro（``--phasedet-macro``），宏内部用自己的 unit
+PhaseMeter 单独做成 HS hard macro，宏内部用自己的 unit
 行/HS 轨道，顶层保持 HD，详见 ``asic/README.md``。
 """
 

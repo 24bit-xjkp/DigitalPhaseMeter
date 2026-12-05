@@ -78,11 +78,9 @@ check_placement -placeable
 # 最终 PDN 连通性检查：宏的 met5 电源引脚由 pdn.tcl 的 macro grid 连接，
 # 这里确认核心电源/VSS 在填充单元之后仍然是一个连通网络（不要求所有端子都被
 # 显式打孔，宏/标准单元的电源引脚已由 global_connect 关联）。
-if {$MACRO_MODE} {
-    # 最终布线后再确认宏仍是 FIRM、没有被单元压住（宏内部由宏自己的流程签核）
-    source [file join $ASIC_DIR openroad macro_top.tcl]
-    macro_top_check_placement
-}
+# 最终布线后再确认宏仍是 FIRM、没有被单元压住（宏内部由宏自己的流程签核）
+source [file join $ASIC_DIR openroad macro_top.tcl]
+macro_top_check_placement
 
 log_stage "写出最终 DEF / DB / 网表"
 write_def $FINAL_DEF

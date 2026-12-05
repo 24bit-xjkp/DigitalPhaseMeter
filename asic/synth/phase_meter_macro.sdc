@@ -22,7 +22,7 @@
 
 set_units -time ns -capacitance pF -resistance kOhm
 
-set DSP_FREQ_MHZ 450
+set DSP_FREQ_MHZ 675
 if {[info exists ::env(DPM_DSP_FREQ_MHZ)] && [string trim $::env(DPM_DSP_FREQ_MHZ)] ne ""} {
     set DSP_FREQ_MHZ [string trim $::env(DPM_DSP_FREQ_MHZ)]
 }
@@ -32,9 +32,9 @@ if {![string is double -strict $DSP_FREQ_MHZ] || $DSP_FREQ_MHZ <= 0.0} {
 set DSP_PERIOD_PS [expr {round(1000000.0 / $DSP_FREQ_MHZ)}]
 
 create_clock -name clock -period [expr {$DSP_PERIOD_PS / 1000.0}] [get_ports clock]
-# setup uncertainty 可由 DPM_CLOCK_UNCERTAINTY 覆盖；单独跑 Tcl 时默认 0.3ns，
-# `dpm-asic-flow --phasedet-macro` 混合流程默认 0.25ns；hold 固定 0.1ns。
-set CLOCK_UNCERTAINTY 0.3
+# setup uncertainty 可由 DPM_CLOCK_UNCERTAINTY 覆盖；单独跑 Tcl 时默认 0.25ns，
+# `dpm-asic-flow` 也默认导出 0.25ns；hold 固定 0.1ns。
+set CLOCK_UNCERTAINTY 0.25
 if {[info exists ::env(DPM_CLOCK_UNCERTAINTY)] && [string trim $::env(DPM_CLOCK_UNCERTAINTY)] ne ""} {
     set CLOCK_UNCERTAINTY [string trim $::env(DPM_CLOCK_UNCERTAINTY)]
 }

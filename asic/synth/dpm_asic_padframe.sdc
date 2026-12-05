@@ -4,7 +4,7 @@
 # build/asic/sky130_fd_io_pads.lib 的最小 Liberty 模型（PAD->IN 与 OUT->PAD
 # 两条组合弧），因此时钟和 UART 的边界直接放在顶层 p_* 端口上：
 #   * clock/dspClock 在 p_clock / p_dsp_clock 上创建；dspClock 周期由
-#     DPM_DSP_FREQ_MHZ 决定（--phasedet-macro 默认 675MHz，纯 padframe 450MHz）；
+#     DPM_DSP_FREQ_MHZ 决定（默认 675MHz）；
 #   * UART RX 在 p_uart_rx 设 input delay，TX/中断在 p_uart_tx / p_interrupt
 #     设 output delay。
 # padframe 与 core 已由 Yosys 一起综合，padframe 内没有手工 clkbuf/buf；时钟树、
@@ -14,7 +14,7 @@
 
 set_units -time ns -capacitance pF -resistance kOhm
 
-set DSP_FREQ_MHZ 450
+set DSP_FREQ_MHZ 675
 if {[info exists ::env(DPM_DSP_FREQ_MHZ)] && [string trim $::env(DPM_DSP_FREQ_MHZ)] ne ""} {
     set DSP_FREQ_MHZ [string trim $::env(DPM_DSP_FREQ_MHZ)]
 }
@@ -32,7 +32,7 @@ set SLOW_PERIOD 20.0
 create_clock -name clock -period $SLOW_PERIOD [get_ports p_clock]
 create_clock -name dspClock -period [expr {$DSP_PERIOD_PS / 1000.0}] [get_ports p_dsp_clock]
 
-set CLOCK_UNCERTAINTY 0.3
+set CLOCK_UNCERTAINTY 0.25
 if {[info exists ::env(DPM_CLOCK_UNCERTAINTY)] && [string trim $::env(DPM_CLOCK_UNCERTAINTY)] ne ""} {
     set CLOCK_UNCERTAINTY [string trim $::env(DPM_CLOCK_UNCERTAINTY)]
 }

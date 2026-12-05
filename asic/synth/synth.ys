@@ -1,4 +1,4 @@
-# DigitalPhaseMeterTop 的 Yosys ASIC 综合脚本（sky130 HD；PhaseMeter 可选 HS 硬宏）
+# DigitalPhaseMeterTop 的 Yosys ASIC 综合脚本（sky130 HD 顶层 + PhaseMeter HS 硬宏）
 #
 # 入口：由 `dpm-asic-flow synth` 在仓库根目录调用
 #     yosys -l build/asic/synth/yosys.log -s asic/synth/synth.ys
@@ -10,14 +10,12 @@
 #   * 按模块边界分域：read_slang 用 --best-effort-hierarchy 保留层次，keep_hierarchy
 #     只保留 PhaseMeter 模块边界，其余层次 flatten 掉，得到顶层 + PhaseMeter 两个
 #     模块；
-#   * 默认整片映射到 sky130 HD；DPM_PHASEDET_MACRO=1（--phasedet-macro）时
-#     PhaseMeter 在映射前转成 blackbox，顶层其余逻辑只按 HD 映射，宏由
-#     asic/synth/synth_macro.ys 单独综合；映射细节（clockgate / dfflibmap /
-#     ABC / hilomap）在 map.tcl 里按模式执行；
-#   * dspClock 的目标周期由 abc_targets.tcl 用 Yosys 内置 Tcl 从环境变量
-#     DPM_DSP_FREQ_MHZ（默认 450MHz）读出并换算成 ps；
-#   * 最后仍然展平成单层网表（OpenROAD 直接消费，STA 也能看到 PhaseMeter 内部
-#     路径）；默认模式整片都是 HD 单元；
+#   * PhaseMeter 在映射前转成 blackbox，顶层其余逻辑只按 HD 映射；宏由
+#     asic/synth/synth_macro.ys 单独综合成 HS 网表；映射细节（clockgate /
+#     dfflibmap / ABC / hilomap）在 map.tcl 里执行；
+#   * 顶层只有 50MHz 域，ABC 固定 20000ps；宏内部的 675MHz 目标由
+#     synth_macro.ys 按 DPM_DSP_FREQ_MHZ 单独签核；
+#   * 最后仍然展平成单层网表（OpenROAD 直接消费，STA 也能看到顶层 HD 逻辑）；
 #   * 网表可读性：展平时用 '_' 代替层次分隔符 '.'，再按被驱动的公共信号给单元
 #     命名；write_verilog 用 -attr2comment 保留 hdlname/src 注释。RTL 里本来
 #     没有名字的私有组合节点仍会得到 _NNNN_，这是 ABC/techmap 的中间节点。
@@ -52,8 +50,8 @@ select -clear
 # 先把 mux 反馈提取成带 CE 的 FF，clockgate 才能按 enable 分组合并。
 opt_dff
 
-# 库映射：clockgate / dfflibmap / ABC / hilomap。默认整片 HD；硬宏模式把
-# PhaseMeter 当 blackbox 后映射顶层。细节见 map.tcl。
+# 库映射：clockgate / dfflibmap / ABC / hilomap。PhaseMeter 当 blackbox
+# 后只映射顶层 HD 逻辑。细节见 map.tcl。
 tcl asic/synth/map.tcl
 
 # ABC 之后恢复全选，后面的 opt/flatten 要处理整片设计。

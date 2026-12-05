@@ -15,7 +15,7 @@
 
 set_units -time ns -capacitance pF -resistance kOhm
 
-set DSP_FREQ_MHZ 450
+set DSP_FREQ_MHZ 675
 if {[info exists ::env(DPM_DSP_FREQ_MHZ)] && [string trim $::env(DPM_DSP_FREQ_MHZ)] ne ""} {
     set DSP_FREQ_MHZ [string trim $::env(DPM_DSP_FREQ_MHZ)]
 }

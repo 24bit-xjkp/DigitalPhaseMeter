@@ -8,12 +8,11 @@
   netgen 与 OpenROAD 写出的门级网表比对；
 * **IR / EM**：OpenROAD psm 在 final DB 的 PDN 上求节点电压与分段电流。
 
-三种交付形态对应 `--design`：
+两种交付形态对应 `--design`：
 
-* `hd450`：整片 sky130 HD，dspClock 450MHz（默认流程）；
-* `macro675`：675MHz 混合流程——顶层 HD + PhaseMeter HS 硬宏。该选项会同时
+* `macro675`：675MHz 流程——顶层 HD + PhaseMeter HS 硬宏。该选项会同时
   分析顶层和宏 block（宏 block 的 DRC/LVS/IR/EM 用 HS 库与宏自己的 DB）；
-* `padframe`：`--padframe` 生成的四边 IO / 电源 pad 顶层
+* `padframe`：675MHz 宏流程 + `--padframe` 生成的四边 IO / 电源 pad 顶层
   `DigitalPhaseMeterPadFrame`。LVS 先用 magic 的 `.magic.lef` 抽象提取顶层
   连线，再按 DEF `SPECIALNETS` 把 `u_2698_/VPWR` 一类的提取名归到
   `VDDC`/`VDDIO`/`VSS`，最后与门级网表比对；IR/EM 仍按 OpenROAD psm 的
@@ -25,7 +24,7 @@
 
 用法::
 
-    uv run dpm-asic-signoff --design hd450
+    uv run dpm-asic-signoff --design macro675
     uv run dpm-asic-signoff --design macro675 --run-dir build/asic/signoff/macro675
     uv run dpm-asic-signoff --design padframe
 
@@ -989,7 +988,7 @@ def run_power(
 def def_has_macro(def_file: Path) -> bool:
     """DEF 的 COMPONENTS 里是否例化了 PhaseMeter 硬宏。
 
-    padframe 既可以只跑 450MHz 的纯 HD 版本，也可以叠加 ``--phasedet-macro``。
+    padframe 顶层固定叠加 675MHz 的 PhaseMeter HS 硬宏。
     两种情况的顶层名相同，签核时按 DEF 里是否出现宏实例来决定是否引入宏的
     LEF/Liberty 与 675MHz 时序口径。
     """
@@ -1007,7 +1006,7 @@ def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool |
         "gds": need(run_dir / "dpm_asic.gds", "顶层 GDS"),
     }
     if macro is None:
-        macro = design == "macro675"
+        macro = design in ("macro675", "padframe")
     if macro:
         for name, fallback in (
             ("macro_def", run_dir / "phase_meter_macro.def"),
@@ -1178,7 +1177,7 @@ def main(argv: list[str] | None = None) -> int:
         description="对 DigitalPhaseMeter 的 ASIC 产物做 DRC / LVS / IR / EM 分析",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--design", choices=("hd450", "macro675", "padframe"), default="hd450", help="要分析的设计")
+    parser.add_argument("--design", choices=("macro675", "padframe"), default="macro675", help="要分析的设计")
     parser.add_argument("--run-dir", type=Path, help="流程产物目录（final.def/final.v/final.odb/dpm_asic.gds）")
     parser.add_argument("--macro-dir", type=Path, help="硬宏产物目录（默认 build/asic/macro）")
     parser.add_argument("--out", type=Path, help="分析报告目录（默认 build/asic/signoff/<design>）")
@@ -1208,9 +1207,9 @@ def main(argv: list[str] | None = None) -> int:
     klayout = args.klayout or find_tool("klayout", "DPM_KLAYOUT", [Path("/usr/bin/klayout")])
     openroad = args.openroad or find_tool("openroad", "DPM_OPENROAD", [Path.home() / "Toolchains/OpenROAD/bin/openroad"])
 
-    # padframe 是否叠加了 PhaseMeter 硬宏由 DEF 决定（两种实现的顶层名相同）；
-    # 叠加后 DRC/LVS/PSM 都要多读一份宏的 LEF/Liberty，时序按 675MHz 口径。
-    macro = args.design == "macro675" or (args.design == "padframe" and def_has_macro(run_dir / "final.def"))
+    # phaseMeter 硬宏固定存在（padframe 也叠加同一个宏），DRC/LVS/PSM 都要多读
+    # 一份宏的 LEF/Liberty，时序按 675MHz 口径。
+    macro = True
     files = resolve_run_files(run_dir, macro_dir, args.design, macro=macro)
     hd = pdk / "libraries" / "sky130_fd_sc_hd" / "latest"
     hd_tech_lef = need(hd / "tech" / "sky130_fd_sc_hd.tlef", "HD 技术 LEF")
@@ -1219,10 +1218,13 @@ def main(argv: list[str] | None = None) -> int:
     padframe = args.design == "padframe"
     top_cell = design_top(args.design)
     top_sdc = design_sdc(paths, args.design)
-    dsp_freq = "675" if macro else "450"
-    env = {"DPM_DSP_FREQ_MHZ": dsp_freq, "DPM_PDK": str(pdk), "DPM_CORE_POWER": "VDDC" if padframe else "VDD"}
-    if macro:
-        env["DPM_CLOCK_UNCERTAINTY"] = "0.25"
+    dsp_freq = "675"
+    env = {
+        "DPM_DSP_FREQ_MHZ": dsp_freq,
+        "DPM_CLOCK_UNCERTAINTY": "0.25",
+        "DPM_PDK": str(pdk),
+        "DPM_CORE_POWER": "VDDC" if padframe else "VDD",
+    }
     results: dict = {}
 
     top_tag = "top"

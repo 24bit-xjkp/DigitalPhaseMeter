@@ -89,14 +89,9 @@ set PAD_CORNER_GAP 20.0
 # pad 区与 core 之间的空区（放 VDDIO 环、pad->core strap 和 core PDN 环）。
 set PAD_CORE_GAP 40.0
 
-# 硬宏模式（DPM_PHASEDET_MACRO=1，由 `dpm-asic-flow --phasedet-macro` 导出）：
-# PhaseMeter 是一个独立的 HS block，顶层只读它的 LEF 抽象与接口 Liberty 模型，
-# 不再读 HS 标准单元库、也不把 HS 单元摊进顶层。宏的构建产物由
+# PhaseMeter 固定为独立的 sky130 HS block：顶层只读它的 LEF 抽象与接口
+# Liberty 模型，不读 HS 标准单元库、也不把 HS 单元摊进顶层。宏的构建产物由
 # asic/openroad/macro/ 下的脚本生成。
-set MACRO_MODE 0
-if {[info exists ::env(DPM_PHASEDET_MACRO)] && [string trim $::env(DPM_PHASEDET_MACRO)] eq "1"} {
-    set MACRO_MODE 1
-}
 set MACRO_LEF [file join $BUILD macro phase_meter_macro.lef]
 # 宏的 ETM 按 corner 分别提取，顶层三个 scene 各用一份；这样宏接口的
 # setup/hold 与 clock->output 弧带走对应 corner 的物理延迟。
@@ -126,12 +121,10 @@ set SS_LIBS [list $SS_LIB]
 set TT_LIBS [list $TT_LIB]
 set FF_LIBS [list $FF_LIB]
 set ALL_LIBS [list $SS_LIB $TT_LIB $FF_LIB]
-if {$MACRO_MODE} {
-    lappend SS_LIBS $MACRO_LIB_SS
-    lappend TT_LIBS $MACRO_LIB_TT
-    lappend FF_LIBS $MACRO_LIB_FF
-    lappend ALL_LIBS {*}$MACRO_LIBS
-}
+lappend SS_LIBS $MACRO_LIB_SS
+lappend TT_LIBS $MACRO_LIB_TT
+lappend FF_LIBS $MACRO_LIB_FF
+lappend ALL_LIBS {*}$MACRO_LIBS
 if {$PADFRAME} {
     lappend SS_LIBS $IO_LIB
     lappend TT_LIBS $IO_LIB
@@ -351,11 +344,9 @@ foreach lib $ALL_LIBS {
         error "缺少 MCMM 时序库 $lib。请先运行 `uv run dpm-asic-flow synth`，或直接运行 `uv run dpm-prepare-pdk` 生成三个 corner 的库。"
     }
 }
-if {$MACRO_MODE} {
-    foreach path [concat [list $MACRO_LEF] $MACRO_LIBS] {
-        if {![file exists $path]} {
-            error "缺少 PhaseMeter 硬宏产物 $path。请先运行 `uv run dpm-asic-flow synth --phasedet-macro`（或 floorplan 阶段，它会自动构建宏）。"
-        }
+foreach path [concat [list $MACRO_LEF] $MACRO_LIBS] {
+    if {![file exists $path]} {
+        error "缺少 PhaseMeter 硬宏产物 $path。请先运行 `uv run dpm-asic-flow synth`（或 floorplan 阶段，它会自动构建宏）。"
     }
 }
 if {![file exists $SDC]} {
@@ -499,13 +490,9 @@ proc set_sky130_routing_layers {} {
     # GRT-0116 拥塞；宏模式降到 0.2。
     # padframe 的 pad 行占掉 die 底部、core 上方还有大片空白，但信号从 pad 到
     # core 的扇入区较窄；降低 adjustment 给全局布线更多 met1-met5 容量。
-    if {$::PADFRAME} {
-        set adjustment 0.2
-    } elseif {$::MACRO_MODE} {
-        set adjustment 0.2
-    } else {
-        set adjustment 0.4
-    }
+    # 硬宏占掉 core 一角（padframe 还多一圈 pad 行），统一用 0.2 给全局布线
+    # 更多 met1-met5 容量，避免 GRT-0116 拥塞。
+    set adjustment 0.2
     foreach layer {met1 met2 met3 met4 met5} {
         set_global_routing_layer_adjustment $layer $adjustment
     }

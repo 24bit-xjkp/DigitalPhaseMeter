@@ -32,8 +32,6 @@ FLOW_ENV_KEYS = (
     "DPM_MACRO_ABC_TARGET_SCALE",
     "DPM_PLACE_DENSITY",
     "DPM_SDC",
-    "DPM_RETIME",
-    "DPM_PHASEDET_MACRO",
     "DPM_GRT_ADJUSTMENT",
     "DPM_TIMING_DRIVEN_PLACE",
     "DPM_TIMING_DRIVEN_REPAIR",
@@ -357,8 +355,6 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.place_density == 0.60
     assert args.sdc is None
     assert args.padframe is False
-    assert args.phasedet_macro is False
-    assert args.retime is False
     assert args.timing_driven_place is False
     assert args.timing_driven_repair is False
     assert args.virtual_cts is True
@@ -383,14 +379,8 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.pdk == tmp_path
     assert args.utilization == 55
 
-    # 硬宏开关
-    assert parser.parse_args([]).phasedet_macro is False
-    assert parser.parse_args(["--phasedet-macro"]).phasedet_macro is True
-    assert parser.parse_args(["--no-phasedet-macro"]).phasedet_macro is False
-
     args = parser.parse_args(
         [
-            "--retime",
             "--timing-driven-place",
             "--timing-driven-repair",
             "--virtual-cts",
@@ -424,7 +414,6 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
             "4",
         ]
     )
-    assert args.retime is True
     assert args.timing_driven_place is True
     assert args.timing_driven_repair is True
     assert args.virtual_cts is True
@@ -447,7 +436,6 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     # BooleanOptionalAction 的 --no-* 形式
     args = parser.parse_args(
         [
-            "--no-retime",
             "--no-timing-driven-place",
             "--no-timing-driven-repair",
             "--no-virtual-cts",
@@ -455,8 +443,6 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
             "--no-gate-cloning",
         ]
     )
-    assert args.phasedet_macro is False
-    assert args.retime is False
     assert args.timing_driven_place is False
     assert args.timing_driven_repair is False
     assert args.virtual_cts is False
@@ -489,7 +475,7 @@ def test_help_uses_argument_defaults_formatter(monkeypatch: pytest.MonkeyPatch) 
 
 def test_dsp_freq_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DPM_DSP_FREQ_MHZ", raising=False)
-    assert read_dsp_freq_mhz() == 450.0
+    assert read_dsp_freq_mhz() == 675.0
 
     monkeypatch.setenv("DPM_DSP_FREQ_MHZ", " 450 ")
     assert read_dsp_freq_mhz() == 450.0
@@ -504,10 +490,11 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     clear_flow_env(monkeypatch)
     pdk, freq = apply_options(build_parser().parse_args([]), RepoPaths(tmp_path))
 
-    assert freq == 450.0
+    assert freq == 675.0
     assert pdk == (Path.home() / "skywater-pdk").resolve()
     assert os.environ["DPM_PDK"] == str(pdk)
-    assert os.environ["DPM_DSP_FREQ_MHZ"] == "450"
+    assert os.environ["DPM_DSP_FREQ_MHZ"] == "675"
+    assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.25"
     assert os.environ["DPM_UTILIZATION"] == "60"
     assert os.environ["DPM_MACRO_TOP_UTILIZATION"] == "76"
     assert os.environ["DPM_MACRO_UTILIZATION"] == "60"
@@ -515,8 +502,6 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert os.environ["DPM_MACRO_ABC_TARGET_SCALE"] == "1.7"
     assert os.environ["DPM_PLACE_DENSITY"] == "0.6"
     assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic.sdc").resolve())
-    assert os.environ["DPM_PHASEDET_MACRO"] == "0"
-    assert os.environ["DPM_RETIME"] == "0"
     assert os.environ["DPM_PLACE_RESYNTH_ITERS"] == "2"
     assert os.environ["DPM_VIRTUAL_CTS"] == "1"
     assert os.environ["DPM_VIRTUAL_CTS_MAX_SKEW"] == "0.05"
@@ -555,7 +540,6 @@ def test_run_gds_padframe_uses_ovtv2_and_io_cells_root(monkeypatch: pytest.Monke
 
     # 只验证命令拼装，不启动 KLayout；把 stream/模式判断替换成记录器。
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(cli, "macro_mode", lambda: False)
     monkeypatch.setattr(cli, "padframe_mode", lambda: True)
     captured: list[list[str]] = []
 
@@ -573,20 +557,14 @@ def test_run_gds_padframe_uses_ovtv2_and_io_cells_root(monkeypatch: pytest.Monke
     io_root = tmp_path / "skywater-pdk/libraries/sky130_fd_io/latest/cells"
     assert str(io_root) in command
     assert command.count("--cells-dir") == 2
-
-    # padframe + 硬宏：IO pad、宏 LEF/GDS 与 HD/IO 两个单元目录都要带上
-    monkeypatch.setattr(cli, "macro_mode", lambda: True)
-    run_gds(paths, tmp_path / "skywater-pdk")
-    command = captured[-1]
-    assert "--io-lef" in command
+    # 宏是固定存在的：顶层 GDS 必须同时带上宏 LEF/GDS。
     assert "--macro-lef" in command
     assert "--macro-gds" in command
-    assert command.count("--cells-dir") == 2
 
 
 def test_apply_options_macro_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     clear_flow_env(monkeypatch)
-    pdk, freq = apply_options(build_parser().parse_args(["--phasedet-macro"]), RepoPaths(tmp_path))
+    pdk, freq = apply_options(build_parser().parse_args([]), RepoPaths(tmp_path))
 
     assert pdk == (Path.home() / "skywater-pdk").resolve()
     assert freq == 675.0
@@ -595,7 +573,7 @@ def test_apply_options_macro_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     monkeypatch.setenv("DPM_DSP_FREQ_MHZ", "600")
     monkeypatch.setenv("DPM_CLOCK_UNCERTAINTY", "0.4")
-    _, freq = apply_options(build_parser().parse_args(["--phasedet-macro"]), RepoPaths(tmp_path))
+    _, freq = apply_options(build_parser().parse_args([]), RepoPaths(tmp_path))
     assert freq == 600.0
     assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.4"
 
@@ -628,25 +606,14 @@ def test_apply_options_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     apply_options(build_parser().parse_args(["--repair-hold-margin", "0.03"]), paths)
     assert os.environ["DPM_REPAIR_HOLD_MARGIN"] == "0.03"
 
-    apply_options(build_parser().parse_args(["--phasedet-macro"]), paths)
-    assert os.environ["DPM_PHASEDET_MACRO"] == "1"
-    monkeypatch.setenv("DPM_PHASEDET_MACRO", "0")
-    apply_options(build_parser().parse_args([]), paths)
-    assert os.environ["DPM_PHASEDET_MACRO"] == "0"
-
-    # 硬宏固定 HS 宏 + HD 顶层，不能再和 --retime 组合
-    with pytest.raises(AssertionError, match="phasedet-macro"):
-        apply_options(build_parser().parse_args(["--phasedet-macro", "--retime"]), paths)
-
-    # padframe 可以叠加硬宏：675MHz 默认频点/uncertainty 仍由 --phasedet-macro
-    # 提供，SDC 仍选 padframe 版本（顶层端口是 p_*）。
+    # padframe 仍叠加同一个 675MHz 宏流程，675MHz 默认频点/uncertainty 不变；
+    # SDC 选 padframe 版本（顶层端口是 p_*）。
     monkeypatch.delenv("DPM_DSP_FREQ_MHZ", raising=False)
     monkeypatch.delenv("DPM_CLOCK_UNCERTAINTY", raising=False)
     monkeypatch.delenv("DPM_SDC", raising=False)
-    _, freq = apply_options(build_parser().parse_args(["--padframe", "--phasedet-macro"]), paths)
+    _, freq = apply_options(build_parser().parse_args(["--padframe"]), paths)
     assert freq == 675.0
     assert os.environ["DPM_PADFRAME"] == "1"
-    assert os.environ["DPM_PHASEDET_MACRO"] == "1"
     assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.25"
     assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic_padframe.sdc").resolve())
 
