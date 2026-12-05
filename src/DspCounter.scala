@@ -70,8 +70,8 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
         // synth_retime.ys 据此在 ABC 之前把这些 FF 先映射成库单元，避免 dretime 把流水线拆平。
         // 自定义属性对不跑 retime 的交付基线没有副作用。
         val cntBlocks = Wire(Vec(depth, UInt(bitsPerBlock.W)))
-        val asyncClear = io.clear.asAsyncReset
-        val clearPipeline = VecInit(asyncClear +: ShiftRegisters(asyncClear, depth - 1))
+        val lowClear = !io.clear
+        val clearPipeline = VecInit(lowClear +: ShiftRegisters(lowClear, depth - 1))
         cntBlocks
             .lazyZip(clearPipeline)
             .lazyZip(cntBlocks.indices)
@@ -79,7 +79,7 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
                 case (carryIn, (cntBlockRef, clear, i)) =>
                     prefix(s"block$i"):
                         val cntBlockWidth = min(cntWidth - i * bitsPerBlock, bitsPerBlock)
-                        val cntBlock = withReset(clear) { RegInit(0.U(cntBlockWidth.W)) }
+                        val cntBlock = withReset((!clear).asAsyncReset) { RegInit(0.U(cntBlockWidth.W)) }
                         cntBlockRef := cntBlock.tap(addAttribute(_, """abc_retime = "false""""))
                         val next = cntBlock +& carryIn
                         cntBlock := next.tail(1)
