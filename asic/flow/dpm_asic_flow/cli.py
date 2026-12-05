@@ -691,9 +691,9 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     elif _env_text("DPM_SDC", ""):
         sdc = Path(_env_text("DPM_SDC", ""))
     elif args.padframe:
-        sdc = Path("asic/synth/dpm_asic_padframe.sdc")
+        sdc = Path("asic/openroad/dpm_asic_padframe.sdc")
     else:
-        sdc = Path("asic/synth/dpm_asic.sdc")
+        sdc = Path("asic/openroad/dpm_asic.sdc")
     sdc = sdc.expanduser()
     sdc_root = paths.root if paths is not None else Path.cwd()
     os.environ["DPM_SDC"] = str((sdc if sdc.is_absolute() else sdc_root / sdc).resolve())

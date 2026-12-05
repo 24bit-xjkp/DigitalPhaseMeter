@@ -10,7 +10,7 @@
 #     sky130_fd_sc_hs__*，输出网表直接作为宏的物理实现输入；
 #   * 频点 dspClock 与整片流程共用 DPM_DSP_FREQ_MHZ，ABC 目标由
 #     asic/synth/macro_map.tcl 换算成整数 ps；
-#   * 宏的时序约束、规模与端口约定见 asic/synth/phase_meter_macro.sdc 与
+#   * 宏的时序约束、规模与端口约定见 asic/openroad/phase_meter_macro.sdc 与
 #     asic/README.md 的“PhaseMeter HS 硬宏”一节。
 
 # 文件表由 `dpm-asic-flow synth` 从

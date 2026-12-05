@@ -177,7 +177,7 @@ def design_sdc(paths: RepoPaths, design: str) -> Path:
     """返回 `--design` 对应的 OpenROAD 时序约束。"""
 
     name = PADFRAME_SDC if design == "padframe" else "dpm_asic.sdc"
-    return paths.asic_dir / "synth" / name
+    return paths.asic_dir / "openroad" / name
 
 
 def padframe_magic_lefs(pdk: Path) -> list[Path]:
@@ -1325,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
                 files["macro_odb"],
                 all_libs,
                 [hs_lib],
-                paths.asic_dir / "synth" / "phase_meter_macro.sdc",
+                paths.asic_dir / "openroad" / "phase_meter_macro.sdc",
                 openroad,
                 env,
             )

@@ -501,7 +501,7 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert os.environ["DPM_MACRO_DENSITY"] == "0.58"
     assert os.environ["DPM_MACRO_ABC_TARGET_SCALE"] == "1.7"
     assert os.environ["DPM_PLACE_DENSITY"] == "0.6"
-    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic.sdc").resolve())
+    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/openroad/dpm_asic.sdc").resolve())
     assert os.environ["DPM_PLACE_RESYNTH_ITERS"] == "2"
     assert os.environ["DPM_VIRTUAL_CTS"] == "1"
     assert os.environ["DPM_VIRTUAL_CTS_MAX_SKEW"] == "0.05"
@@ -521,7 +521,7 @@ def test_apply_options_padframe_sdc(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     clear_flow_env(monkeypatch)
     apply_options(build_parser().parse_args(["--padframe"]), RepoPaths(tmp_path))
     assert os.environ["DPM_PADFRAME"] == "1"
-    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic_padframe.sdc").resolve())
+    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/openroad/dpm_asic_padframe.sdc").resolve())
 
     # 显式 --sdc 优先于 padframe 的默认 SDC
     apply_options(
@@ -615,7 +615,7 @@ def test_apply_options_precedence(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert freq == 675.0
     assert os.environ["DPM_PADFRAME"] == "1"
     assert os.environ["DPM_CLOCK_UNCERTAINTY"] == "0.25"
-    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/synth/dpm_asic_padframe.sdc").resolve())
+    assert os.environ["DPM_SDC"] == str((tmp_path / "asic/openroad/dpm_asic_padframe.sdc").resolve())
 
 
 def test_apply_options_asserts_invalid_values(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

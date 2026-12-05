@@ -188,7 +188,7 @@ def test_padframe_power_pins_are_recognized() -> None:
 def test_padframe_design_paths(tmp_path: Path) -> None:
     paths = RepoPaths(tmp_path)
     assert design_top("padframe") == PADFRAME_TOP
-    assert design_sdc(paths, "padframe") == tmp_path / "asic" / "synth" / "dpm_asic_padframe.sdc"
+    assert design_sdc(paths, "padframe") == tmp_path / "asic" / "openroad" / "dpm_asic_padframe.sdc"
     assert padframe_liberty(paths) == tmp_path / "build" / "asic" / "sky130_fd_io_pads.lib"
     lefs = padframe_magic_lefs(tmp_path / "pdk")
     assert [path.name for path in lefs] == [

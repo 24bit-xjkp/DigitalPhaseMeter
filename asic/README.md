@@ -140,11 +140,7 @@ asic/
 │   ├── abc.constr             # HD ABC 时序约束（输入驱动 / 输出负载）
 │   ├── abc_macro.constr       # HS 硬宏 ABC 时序约束
 │   ├── synth_macro.ys         # PhaseMeter HS 硬宏的综合入口（纯 HS）
-│   ├── macro_map.tcl          # 硬宏的 HS clockgate/dfflibmap/ABC/hilomap 与自检
-│   ├── phase_meter_macro.sdc  # 硬宏内部签核约束（单时钟 clock，接口异步）
-│   ├── phase_meter_macro_etm.sdc # 硬宏 ETM 提取约束（不 false-path 接口）
-│   ├── dpm_asic.sdc           # 时钟、IO delay、跨域 max_delay 与 false path
-│   └── dpm_asic_padframe.sdc  # padframe 顶层：p_* pad 端口上的时钟/UART/跨域约束
+│   └── macro_map.tcl          # 硬宏的 HS clockgate/dfflibmap/ABC/hilomap 与自检
 ├── padframe/                  # README 用的 padframe 版图截图（IO 最小 Liberty 由
 │   ├── floorplan.svg          # dpm-prepare-pdk 从 PDK LEF 生成到 build/asic；padframe
 │   └── floorplan675.svg       # 顶层由 Chisel 生成：src/PadFrame.scala、src/Pad.scala
@@ -165,6 +161,10 @@ asic/
     ├── 06_report.tcl          # fresh 读 final DB，最终 DRC/天线、MCMM 时序与功耗报告
     ├── 07_gds.py              # KLayout DEF + GDS 合并（含 LEF→GDS 层映射与 .lyp 生成）
     ├── check_pins.py          # 检查 IO 是否落在 IO_SIDES 指定的边（--padframe 检查四边 pad 环）
+    ├── dpm_asic.sdc           # 时钟、IO delay、跨域 max_delay 与 false path
+    ├── dpm_asic_padframe.sdc  # padframe 顶层：p_* pad 端口上的时钟/UART/跨域约束
+    ├── phase_meter_macro.sdc  # 硬宏内部签核约束（单时钟 clock，接口异步）
+    ├── phase_meter_macro_etm.sdc # 硬宏 ETM 提取约束（不 false-path 接口）
     └── macro/                 # PhaseMeter HS 硬宏的独立流程
         ├── config.tcl         # HS LEF/liberty、unit site、HS 轨道、宏 PDN 与 ETM 路径
         ├── 01_floorplan.tcl   # unit site floorplan、左右 met3 引脚、tapcell、HS PDN、LEF 抽象
@@ -841,7 +841,7 @@ label/pin，`44` 多为 cut 或 implant，具体见下表（名称与含义取�
 
 ## 约束与时钟
 
-`asic/synth/dpm_asic.sdc`：
+`asic/openroad/dpm_asic.sdc`：
 
 * `clock`：50MHz（20ns），对应 PS 的 `FCLK_CLK0`，固定不变；分模块 ABC 里顶层
   用 20000ps；

@@ -141,9 +141,9 @@ set NETLIST  [file join $BUILD synth dpm_asic_synth.v]
 # input/output delay 直接放在顶层 p_* 端口上。wrapper 里不再手插 clkbuf/buf，
 # 时钟树和输入/输出修复交给 OpenROAD。
 if {$PADFRAME} {
-    set SDC [file join $ASIC_DIR synth dpm_asic_padframe.sdc]
+    set SDC [file join $ASIC_DIR openroad dpm_asic_padframe.sdc]
 } else {
-    set SDC [file join $ASIC_DIR synth dpm_asic.sdc]
+    set SDC [file join $ASIC_DIR openroad dpm_asic.sdc]
 }
 
 set FLOORPLAN_DB  [file join $OR_BUILD 01_floorplan.odb]

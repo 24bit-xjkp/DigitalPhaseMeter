@@ -37,9 +37,9 @@ set HS_FF_LIB [file join $BUILD sky130_fd_sc_hs__ff_100C_1v95.lib]
 
 set DESIGN   PhaseMeter
 set NETLIST  [file join $BUILD macro phase_meter_synth.v]
-set SDC      [file join $ASIC_DIR synth phase_meter_macro.sdc]
+set SDC      [file join $ASIC_DIR openroad phase_meter_macro.sdc]
 # ETM 提取专用：去掉接口 false path，只种出 setup/hold 与 clock->output 路径。
-set ETM_SDC  [file join $ASIC_DIR synth phase_meter_macro_etm.sdc]
+set ETM_SDC  [file join $ASIC_DIR openroad phase_meter_macro_etm.sdc]
 set SITE     unit
 
 set FLOORPLAN_DEF [file join $MACRO_BUILD macro_01_floorplan.def]
@@ -70,7 +70,7 @@ set SIGNAL_LAYERS met1-met5
 set CLOCK_LAYERS  met3-met5
 
 # 宏规模与布局：默认 60% 利用率、布局密度 0.58。接口时序约定见
-# asic/synth/phase_meter_macro.sdc（所有接口异步，宏内只签核寄存器到寄存器）。
+# asic/openroad/phase_meter_macro.sdc（所有接口异步，宏内只签核寄存器到寄存器）。
 #
 # 675MHz 扫描（宏 block 单独跑，ABC 目标 1.7x 周期）：50% -> footprint 118.7um /
 # ss WNS +0.095ns / 8018um²；60% -> 108.4um / +0.115ns / 8010um²；
