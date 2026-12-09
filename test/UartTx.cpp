@@ -71,11 +71,19 @@ TEST_SUITE("UartTx")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        // 两个待发送字节，位序 LSB 在前：0xA5 = 1010_0101、0x3C = 0011_1100
-        constexpr std::array<unsigned, 8> first_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
-        constexpr std::array<unsigned, 8> second_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
-        constexpr unsigned first_byte{0xA5u};
-        constexpr unsigned second_byte{0x3Cu};
+        // 待发送字节，位序 LSB 在前。0xA5 与 0x5A 的置位互补，最后一个 0x00 把
+        // 后者的数据线拉回 0：三帧下来 8 根数据线都经历 0→1 与 1→0，覆盖整条发送数据通路。
+        struct frame_t
+        {
+            unsigned byte;
+            std::array<unsigned, 8> bits;
+        };
+
+        constexpr std::array<frame_t, 3> frames{
+            frame_t{0xA5u, {1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u}},
+            frame_t{0x5Au, {0u, 1u, 0u, 1u, 1u, 0u, 1u, 0u}},
+            frame_t{0x00u, {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}},
+        };
 
         // 从「数据握手那一拍」开始，按标称位中心采样一整帧：起始位、8 个数据位、
         // 停止位。返回停止位中心之后又等了几个时钟周期才看到 ready 重新拉高。
@@ -132,50 +140,38 @@ TEST_SUITE("UartTx")
                 CHECK_EQ(port.io_data_ready, 1u);
             });
 
-            // 第一帧：下降沿给数据与 valid，下一个上升沿握手并拉低起始位
-            co_await wait_stimulate(port.clock);
-            port.io_data_bits = first_byte;
-            port.io_data_valid = 1;
-            co_await verify_at(port.clock, [&] {
-                CHECK_EQ(port.io_sig, 0u);
-                CHECK_EQ(port.io_data_ready, 0u);
-            });
-
-            const auto first_extra{co_await decode_frame(first_bits)};
-            CAPTURE(first_extra);
-            // 停止位中心到 ready 拉高的标称间隔是半个位时；整帧标称 10 个平均位时
-            // （542.5 拍），允许 2 个时钟周期的实现余量（握手延迟、输出寄存器等）
-            const auto first_frame_cycles{bit_center + (frame_bits - 1zu) * bit_cycles + first_extra};
-            CHECK_LE(std::abs(static_cast<double>(first_frame_cycles) - static_cast<double>(frame_bits) * average_bit_cycles),
-                     2.0);
-
-            // ready 拉高后线路保持空闲高电平，且可以在若干个周期后开始下一帧
-            port.io_data_valid = 0;
-            for(auto cycle{0zu}; cycle != 3zu; ++cycle)
+            // 逐帧发送：下降沿给数据与 valid，下一个上升沿握手并拉低起始位。
+            // 第一帧验证复位后的首次发送，后续帧验证发送器可以重复使用。
+            for(std::size_t frame_index{0zu}; frame_index != frames.size(); ++frame_index)
             {
+                CAPTURE(frame_index);
+                co_await wait_stimulate(port.clock);
+                port.io_data_bits = frames[frame_index].byte;
+                port.io_data_valid = 1;
                 co_await verify_at(port.clock, [&] {
-                    CHECK_EQ(port.io_sig, 1u);
-                    CHECK_EQ(port.io_data_ready, 1u);
+                    CHECK_EQ(port.io_sig, 0u);
+                    CHECK_EQ(port.io_data_ready, 0u);
                 });
+
+                const auto extra{co_await decode_frame(frames[frame_index].bits)};
+                CAPTURE(extra);
+                // 停止位中心到 ready 拉高的标称间隔是半个位时；整帧标称 10 个平均位时
+                // （542.5 拍），允许 2 个时钟周期的实现余量（握手延迟、输出寄存器等）
+                const auto frame_cycles{bit_center + (frame_bits - 1zu) * bit_cycles + extra};
+                CHECK_LE(std::abs(static_cast<double>(frame_cycles) - static_cast<double>(frame_bits) * average_bit_cycles), 2.0);
+
+                // ready 拉高后线路保持空闲高电平，且可以在若干个周期后开始下一帧
+                port.io_data_valid = 0;
+                for(auto cycle{0zu}; cycle != 3zu; ++cycle)
+                {
+                    co_await verify_at(port.clock, [&] {
+                        CHECK_EQ(port.io_sig, 1u);
+                        CHECK_EQ(port.io_data_ready, 1u);
+                    });
+                }
             }
 
-            // 第二帧：验证发送器在上一帧结束后可重复使用
-            co_await wait_stimulate(port.clock);
-            port.io_data_bits = second_byte;
-            port.io_data_valid = 1;
-            co_await verify_at(port.clock, [&] {
-                CHECK_EQ(port.io_sig, 0u);
-                CHECK_EQ(port.io_data_ready, 0u);
-            });
-
-            const auto second_extra{co_await decode_frame(second_bits)};
-            CAPTURE(second_extra);
-            const auto second_frame_cycles{bit_center + (frame_bits - 1zu) * bit_cycles + second_extra};
-            CHECK_LE(std::abs(static_cast<double>(second_frame_cycles) - static_cast<double>(frame_bits) * average_bit_cycles),
-                     2.0);
-
             // 发送结束后线路回到空闲高电平
-            port.io_data_valid = 0;
             co_await verify_at(
                 port.clock,
                 [&] {

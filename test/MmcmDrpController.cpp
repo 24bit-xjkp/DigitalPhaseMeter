@@ -75,6 +75,7 @@ namespace
         bit_slice<CData> wready;
         bit_slice<CData> bvalid;
         bit_slice<CData> bready;
+        vector_slice<CData> bresp;
         vector_slice<IData> araddr;
         bit_slice<CData> arvalid;
         bit_slice<CData> arready;
@@ -99,11 +100,12 @@ namespace
             wdata{dut.s_axi_lite_wdata, 32zu, dec_unsigned}, wstrb{dut.s_axi_lite_wstrb, 4zu, dec_unsigned},
             wvalid{dut.s_axi_lite_wvalid, boolean}, wready{dut.s_axi_lite_wready, boolean},
             bvalid{dut.s_axi_lite_bvalid, boolean}, bready{dut.s_axi_lite_bready, boolean},
-            araddr{dut.s_axi_lite_araddr, 32zu, dec_unsigned}, arvalid{dut.s_axi_lite_arvalid, boolean},
-            arready{dut.s_axi_lite_arready, boolean}, rdata{dut.s_axi_lite_rdata, 32zu, dec_unsigned},
-            rvalid{dut.s_axi_lite_rvalid, boolean}, rready{dut.s_axi_lite_rready, boolean},
-            drp_daddr{dut.drp_daddr, 7zu, dec_unsigned}, drp_di{dut.drp_di, 16zu, dec_unsigned}, drp_den{dut.drp_den, boolean},
-            drp_dwe{dut.drp_dwe, boolean}, drp_dout{dut.drp_dout}, drp_drdy{dut.drp_drdy, boolean}, locked{dut.locked, boolean},
+            bresp{dut.s_axi_lite_bresp, 2zu, dec_unsigned}, araddr{dut.s_axi_lite_araddr, 32zu, dec_unsigned},
+            arvalid{dut.s_axi_lite_arvalid, boolean}, arready{dut.s_axi_lite_arready, boolean},
+            rdata{dut.s_axi_lite_rdata, 32zu, dec_unsigned}, rvalid{dut.s_axi_lite_rvalid, boolean},
+            rready{dut.s_axi_lite_rready, boolean}, drp_daddr{dut.drp_daddr, 7zu, dec_unsigned},
+            drp_di{dut.drp_di, 16zu, dec_unsigned}, drp_den{dut.drp_den, boolean}, drp_dwe{dut.drp_dwe, boolean},
+            drp_dout{dut.drp_dout}, drp_drdy{dut.drp_drdy, boolean}, locked{dut.locked, boolean},
             mmcm_reset{dut.mmcm_reset, boolean}
         {
         }
@@ -116,12 +118,16 @@ namespace
     ///
     /// `sink` 非空时，在握手期间每拍记录一次 DRP 上的 DEN 脉冲——因为写 LOAD 的
     /// **同一拍**状态机就可能发出第一笔 DRP 写，若等写完成后再开始观察会漏掉第一笔。
-    task<void> axi_write(port_t& port, std::uint32_t word_index, std::uint32_t data, std::vector<DrpWrite>* sink = nullptr)
+    task<void> axi_write_strobed(port_t& port,
+                                 std::uint32_t word_index,
+                                 std::uint32_t data,
+                                 std::uint32_t strb,
+                                 std::vector<DrpWrite>* sink = nullptr)
     {
         port.awaddr = ip_addr(word_index);
         port.awvalid = 1;
         port.wdata = data;
-        port.wstrb = 0xF;
+        port.wstrb = strb;
         port.wvalid = 1;
         port.drp_drdy = 1;
         co_await port.stimulate();
@@ -148,6 +154,10 @@ namespace
         co_await port.stimulate();
         co_await port.stimulate();
     }
+
+    /// 整字写（全部字节选通）
+    task<void> axi_write(port_t& port, std::uint32_t word_index, std::uint32_t data, std::vector<DrpWrite>* sink = nullptr)
+    { return axi_write_strobed(port, word_index, data, 0xFu, sink); }
 
     /// AXI4-Lite 读一笔
     /// rready 常为 1，因此读到 rvalid 的那一拍即完成握手，直接取 rdata。
@@ -496,4 +506,269 @@ TEST_CASE("MmcmDrpController：locked 异步电平同步后出现在 STATUS.b0")
     // REQUIRE 失败会终止用例，因此此处访问是安全的
     // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     CHECK_EQ(*locked & 1u, 1u);
+}
+
+TEST_CASE("MmcmDrpController：字节选通与未映射寄存器读回")
+{
+    // 下游只使用低 16 位数据 / 低 2 字节选通：逐字节写必须只改被选中的字节；
+    // LOAD 与保留索引（10..15）读回 0，不能别名到相邻配置寄存器。
+    dut_context_t ctx{ctx_opt};
+    ctx.set_base_name("MmcmDrpController.strobes");
+    port_t port{ctx.dut()};
+    ctx.add_task(generate_clock(port.clock, clock_period));
+    ctx.add_task(max_eval_time(20_us));
+
+    std::array<std::optional<std::uint32_t>, 8> readback{};
+    std::array<std::optional<std::uint32_t>, 6> unmapped{};
+    ctx.add_task([&] -> task<void> {
+        co_await init_dut(port);
+        // 每个配置寄存器先整字写全 1 / 全 0，确认 16 位都能写入并原样读回。
+        for(const auto& entry: kPattern)
+        {
+            co_await axi_write(port, entry.first, 0xFFFFu);
+            CHECK_EQ(co_await axi_read(port, entry.first), 0xFFFFu);
+            co_await axi_write(port, entry.first, 0x0000u);
+            CHECK_EQ(co_await axi_read(port, entry.first), 0u);
+        }
+        // 再只写低字节 0xAA、只写高字节 0xBB；最终应合并成 0xBBAA。
+        for(const auto& entry: kPattern)
+        {
+            co_await axi_write_strobed(port, entry.first, 0x00AAu, 0x1u);
+            co_await axi_write_strobed(port, entry.first, 0xBB00u, 0x2u);
+        }
+        for(std::size_t i{0zu}; i != kPattern.size(); ++i) { readback[i] = co_await axi_read(port, kPattern[i].first); }
+        // LOAD（索引 10）与保留索引 11..15：读回 0。
+        for(std::size_t i{0zu}; i != unmapped.size(); ++i)
+        {
+            unmapped[i] = co_await axi_read(port, kLoad + static_cast<std::uint32_t>(i));
+        }
+        co_await eval_finish();
+    }());
+
+    ctx.loop_until_finish(20_us);
+
+    for(std::size_t i{0zu}; i != readback.size(); ++i)
+    {
+        REQUIRE(readback[i].has_value());
+        CAPTURE(i);
+        // REQUIRE 失败会终止用例，因此此处访问是安全的
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        CHECK_EQ(*readback[i], 0xBBAAu);
+    }
+    for(std::size_t i{0zu}; i != unmapped.size(); ++i)
+    {
+        REQUIRE(unmapped[i].has_value());
+        CAPTURE(i);
+        // REQUIRE 失败会终止用例，因此此处访问是安全的
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        CHECK_EQ(*unmapped[i], 0u);
+    }
+}
+
+TEST_CASE("MmcmDrpController：DRDY 滞后时状态机等待且 DEN 仍为单拍")
+{
+    // 真实 MMCM 在 DEN 拉高一拍后要过若干 DCLK 才回 DRDY。本用例把 DRDY 压住 40 拍，
+    // 验证状态机停在 sWait（不重复发 DEN）、busy 保持为 1，放开 DRDY 后 8 笔写仍按序完成。
+    dut_context_t ctx{ctx_opt};
+    ctx.set_base_name("MmcmDrpController.wait");
+    port_t port{ctx.dut()};
+    ctx.add_task(generate_clock(port.clock, clock_period));
+    ctx.add_task(max_eval_time(20_us));
+
+    std::vector<DrpWrite> writes{};
+    std::optional<std::uint32_t> busy_during_wait{};
+    ctx.add_task([&] -> task<void> {
+        co_await init_dut(port);
+        for(const auto& entry: kPattern) { co_await axi_write(port, entry.first, entry.second); }
+
+        // 压住 DRDY 后写 LOAD。前 40 拍只应出现第一笔 DEN，随后停在 sWait。
+        port.drp_drdy = 0;
+        port.awaddr = ip_addr(kLoad);
+        port.awvalid = 1;
+        port.wdata = 1u;
+        port.wstrb = 0xF;
+        port.wvalid = 1;
+        for(std::size_t i{0zu}; i != 40zu; ++i)
+        {
+            co_await port.stimulate();
+            if((port.drp_den != 0u) && (port.drp_dwe != 0u))
+            {
+                writes.push_back({static_cast<std::uint32_t>(port.drp_daddr),
+                                  static_cast<std::uint32_t>(port.drp_di),
+                                  static_cast<std::uint32_t>(port.mmcm_reset)});
+            }
+            if(port.bvalid != 0u)
+            {
+                port.awvalid = 0;
+                port.wvalid = 0;
+            }
+        }
+        // 等待期间重配置仍在进行：STATUS 的 busy 位必须保持为 1
+        busy_during_wait = co_await axi_read(port, kStatus);
+
+        // 放开 DRDY，剩余 7 笔写依次完成
+        for(std::size_t i{0zu}; i != 80zu; ++i)
+        {
+            port.drp_drdy = 1;
+            co_await port.stimulate();
+            if((port.drp_den != 0u) && (port.drp_dwe != 0u))
+            {
+                writes.push_back({static_cast<std::uint32_t>(port.drp_daddr),
+                                  static_cast<std::uint32_t>(port.drp_di),
+                                  static_cast<std::uint32_t>(port.mmcm_reset)});
+            }
+            if(port.bvalid != 0u)
+            {
+                port.awvalid = 0;
+                port.wvalid = 0;
+            }
+        }
+        co_await eval_finish();
+    }());
+
+    ctx.loop_until_finish(20_us);
+
+    REQUIRE_EQ(writes.size(), 8zu);
+    for(std::size_t i{0zu}; i != writes.size(); ++i)
+    {
+        CAPTURE(i);
+        CHECK_EQ(writes[i].addr, kDrpAddrOrder[i]);
+        CHECK_EQ(writes[i].reset_level, 1u);
+    }
+    REQUIRE(busy_during_wait.has_value());
+    // REQUIRE 失败会终止用例，因此此处访问是安全的
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_NE(*busy_during_wait & 0b110u, 0u);
+}
+
+TEST_CASE("MmcmDrpController：写地址与写数据分先后到达")
+{
+    // AXI 的两个写通道相互独立：先到的一方必须锁存并等待另一方，期间不能产生写命令。
+    // 两种先后顺序都测，寄存器内容在另一通道到达前必须保持原值。
+    dut_context_t ctx{ctx_opt};
+    ctx.set_base_name("MmcmDrpController.write_order");
+    port_t port{ctx.dut()};
+    ctx.add_task(generate_clock(port.clock, clock_period));
+    ctx.add_task(max_eval_time(20_us));
+
+    std::optional<std::uint32_t> aw_only{};
+    std::optional<std::uint32_t> after_aw{};
+    std::optional<std::uint32_t> w_only{};
+    std::optional<std::uint32_t> after_w{};
+    ctx.add_task([&] -> task<void> {
+        co_await init_dut(port);
+
+        // 先只送 AW，保持 4 拍后再送 W
+        port.awaddr = ip_addr(kClkout1);
+        port.awvalid = 1;
+        for(std::size_t i{0zu}; i != 4zu; ++i) { co_await port.stimulate(); }
+        aw_only = co_await axi_read(port, kClkout1);
+        port.wdata = 0x1357u;
+        port.wstrb = 0xF;
+        port.wvalid = 1;
+        for(std::size_t i{0zu}; i != 20zu && port.bvalid == 0u; ++i) { co_await port.stimulate(); }
+        port.awvalid = 0;
+        port.wvalid = 0;
+        for(std::size_t i{0zu}; i != 20zu && port.bvalid != 0u; ++i) { co_await port.stimulate(); }
+        after_aw = co_await axi_read(port, kClkout1);
+
+        // 先只送 W，保持 4 拍后再送 AW
+        port.wdata = 0x2468u;
+        port.wstrb = 0xF;
+        port.wvalid = 1;
+        for(std::size_t i{0zu}; i != 4zu; ++i) { co_await port.stimulate(); }
+        w_only = co_await axi_read(port, kClkout1);
+        port.awaddr = ip_addr(kClkout1);
+        port.awvalid = 1;
+        for(std::size_t i{0zu}; i != 20zu && port.bvalid == 0u; ++i) { co_await port.stimulate(); }
+        port.awvalid = 0;
+        port.wvalid = 0;
+        for(std::size_t i{0zu}; i != 20zu && port.bvalid != 0u; ++i) { co_await port.stimulate(); }
+        after_w = co_await axi_read(port, kClkout1);
+        co_await eval_finish();
+    }());
+
+    ctx.loop_until_finish(20_us);
+
+    REQUIRE(aw_only.has_value());
+    REQUIRE(after_aw.has_value());
+    REQUIRE(w_only.has_value());
+    REQUIRE(after_w.has_value());
+    // REQUIRE 失败会终止用例，因此此处访问是安全的
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_EQ(*aw_only, 0x1514u);  // 只有 AW 时寄存器保持复位值
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_EQ(*after_aw, 0x1357u);
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_EQ(*w_only, 0x1357u);  // 只有 W 时寄存器保持上一笔写的结果
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_EQ(*after_w, 0x2468u);
+}
+
+TEST_CASE("MmcmDrpController：读写响应在主机背压下保持")
+{
+    // AXI 允许主机延迟接收 B/R 响应：valid 与数据必须保持到握手，不能丢响应、不能变数据。
+    dut_context_t ctx{ctx_opt};
+    ctx.set_base_name("MmcmDrpController.backpressure");
+    port_t port{ctx.dut()};
+    ctx.add_task(generate_clock(port.clock, clock_period));
+    ctx.add_task(max_eval_time(20_us));
+
+    bool write_held{};
+    bool read_held{};
+    std::optional<std::uint32_t> written{};
+    std::uint32_t captured{};
+    ctx.add_task([&] -> task<void> {
+        co_await init_dut(port);
+
+        // ---- 写响应背压：bready=0 时 bvalid/bresp 必须保持 ----
+        port.bready = 0;
+        port.awaddr = ip_addr(kClkout1);
+        port.awvalid = 1;
+        port.wdata = 0x2468u;
+        port.wstrb = 0xF;
+        port.wvalid = 1;
+        for(std::size_t i{0zu}; i != 20zu && port.bvalid == 0u; ++i) { co_await port.stimulate(); }
+        write_held = port.bvalid != 0u;
+        // 主机还没取走响应：再保持 4 拍，bvalid 与 bresp 都不能变
+        for(std::size_t i{0zu}; i != 4zu && write_held; ++i)
+        {
+            write_held = (port.bvalid != 0u) && (static_cast<std::uint32_t>(port.bresp) == 0u);
+            co_await port.stimulate();
+        }
+        port.awvalid = 0;
+        port.wvalid = 0;
+        port.bready = 1;
+        for(std::size_t i{0zu}; i != 8zu && port.bvalid != 0u; ++i) { co_await port.stimulate(); }
+        write_held = write_held && (port.bvalid == 0u);
+        written = co_await axi_read(port, kClkout1);
+
+        // ---- 读响应背压：rready=0 时 rvalid/rdata 必须保持 ----
+        port.rready = 0;
+        port.araddr = ip_addr(kClkout1);
+        port.arvalid = 1;
+        for(std::size_t i{0zu}; i != 20zu && port.rvalid == 0u; ++i) { co_await port.stimulate(); }
+        read_held = port.rvalid != 0u;
+        captured = static_cast<std::uint32_t>(port.rdata);
+        for(std::size_t i{0zu}; i != 4zu && read_held; ++i)
+        {
+            read_held = (port.rvalid != 0u) && (static_cast<std::uint32_t>(port.rdata) == captured);
+            co_await port.stimulate();
+        }
+        port.arvalid = 0;
+        port.rready = 1;
+        for(std::size_t i{0zu}; i != 8zu && port.rvalid != 0u; ++i) { co_await port.stimulate(); }
+        read_held = read_held && (port.rvalid == 0u);
+        co_await eval_finish();
+    }());
+
+    ctx.loop_until_finish(20_us);
+
+    CHECK(write_held);
+    CHECK(read_held);
+    REQUIRE(written.has_value());
+    // REQUIRE 失败会终止用例，因此此处访问是安全的
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    CHECK_EQ(*written, 0x2468u);
+    CHECK_EQ(captured, 0x2468u);
 }

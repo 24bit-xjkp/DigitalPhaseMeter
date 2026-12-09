@@ -56,6 +56,8 @@ const auto& result{after_reset.value()};  // NOLINT(bugprone-unchecked-optional-
 
 当前代码里已按下述方式处理过这类告警，改动时不要重新引入：先判断后执行的循环用普通 `while` 而不是 `do-while`（`cppcoreguidelines-avoid-do-while`）；浮点转整用 `std::lround`（`bugprone-incorrect-roundings`）。
 
+顶层测试（`test/DigitalPhaseMeterTop.cpp` / `test/DigitalPhaseMeterTop.cppm`）会包含 Verilator 生成的 `<Name>Verilator.h`，中断端口名是生成器给出的 `__SYM__interrupt`（对应 `-Wno-SYMRSVDWORD`）。clang-tidy 的 `cert-dcl37-c` 会把这个**生成代码里的保留标识符**报成 compiler error；这两个文件加 `--extra-arg=-Wno-reserved-identifier` 再跑，不要修改生成代码，也不要关掉其他检查。
+
 ### Scala：Scalafix + 编译器 lint
 
 工具链分两层：Mill 的 Scalafix 插件（`com.goyeau::mill-scalafix`，规则与配置在 `.scalafix.conf`）负责语义级 lint 与自动修复；编译器 lint 由 `build.mill` 的 `scalacOptions` 打开。检查入口是构建系统的两个任务，标准都是 0 warning：

@@ -95,7 +95,41 @@ xmake run Controller "-ts=Controller"                             # 一个测试
 xmake run Controller "-ts=Controller" "-tc=*gate count matches*"  # 一个用例（doctest 通配）
 ```
 
-`-ts=` 指定 TEST_SUITE，`-tc=` 指定 TEST_CASE（支持通配）。产物与运行目录是 `build/<plat>/<arch>/<mode>/<Name>/`：可执行文件、FST 波形与覆盖率 `.dat` 都写在这里；本机当前 `mode = releasedbg`（配置在 `.xmake/`，不入库）。
+`-ts=` 指定 TEST_SUITE，`-tc=` 指定 TEST_CASE（支持通配）。产物与运行目录是 `build/<plat>/<arch>/<mode>/<Name>/`：可执行文件、FST 波形与覆盖率 `.dat` 都写在这里；`mode` 以 `.xmake/` 的当前配置为准（本机当前为 `release`，该配置不入库）。
+
+## 覆盖率报告（verilator_coverage）
+
+`test/xmake.lua` 的 Verilator 选项含 `--coverage`，每个用例按 base name 在
+`build/<plat>/<arch>/<mode>/<Name>/<base>.dat` 写一份数据（同一用例的 `GENERATE` 参数各一组）。
+读报告时把目标目录下的所有 `.dat` 一起交给 `verilator_coverage`：
+
+```bash
+cd <仓库根>
+verilator_coverage --report summary,hier build/linux/x86_64/release/Controller/*.dat
+rm -rf /tmp/cov && verilator_coverage --annotate /tmp/cov --annotate-min 1 \
+    build/linux/x86_64/release/Controller/*.dat
+```
+
+- **从仓库根运行**：`.dat` 里的源码路径是相对仓库根的 `build/chisel/...`，在产物目录里运行会报
+  `Can't read annotation file`。
+- `--annotate` 行首的空格 / `%` / `~` 是相对 `--annotate-min`（默认 10）的阈值，不是“是否覆盖”：
+  默认阈值下很多已覆盖行也带 `%`。要看零命中必须加 `--annotate-min 1`，或直接聚合 `.dat` 里每个
+  `C '...' <count>` 记录的计数（`count == 0` 才是未覆盖；记录里的 `t` 字段区分 line/branch/expr/toggle，
+  `n`/`o` 标识具体 coverpoint）。
+- **先排除结构性不可达点，再判断测试效果**：
+  - `-DENABLE_INITIAL_REG_` 让每个寄存器在仿真 0 时刻的 `initial` 块执行一次；块内
+    `if (reset/clear)` 的另一个分支在同一仿真里不会再执行。生成 SV 的 `initial begin` 到
+    `end // initial` 之间的未覆盖分支/行属于**初始化块伪覆盖**（无复位模块的默认断言 disable 同理），
+    不是功能缺口。DspCounterA / PhaseMeterA / ResetSynchronizer 等目标报告里的低 branch 覆盖率
+    大多来自这里。
+  - `verification/assert/` 中 `hasBeenResetReg === 0` 的 disable 分支只在复位前成立；测试约定先复位，
+    因此这个表达式点不可达。
+  - toggle 覆盖率的残余通常来自：宽计数器高位（翻转 bit N 需要约 `2^(N+1)` 拍，回归不可行）、
+    常量输出/tie（如 AXI `bresp`/`rresp` 恒 0）、下游未消费的总线高位与保护位、常量分数分频
+    累加器的低位（如 `divider = 54.25` 时步进 4，accumulator 的 bit0/bit1 恒 0）。这些不应作为
+    补测试的判据；报告时把“可达但未覆盖”与“结构性不可达”分开。
+- 覆盖率文件按 base name 命名：新增 `TEST_CASE` 或 `GENERATE` 分支时仍要 `ctx.set_base_name(...)`，
+  否则新数据会覆盖旧文件，看不出各参数组合的贡献。
 
 ## 实测陷阱
 

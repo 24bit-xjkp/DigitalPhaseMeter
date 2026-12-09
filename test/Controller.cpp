@@ -672,6 +672,19 @@ TEST_SUITE("Controller")
             }
             CHECK_FALSE(aborted_output);
 
+            // 空闲时再来一个强制停止脉冲：不得产生结果。第一次脉冲已经把跨域握手器
+            // 翻到 1，因此第二个脉冲会同时看到 io_forceStop = 1 与握手器 = 1，
+            // 覆盖发送端的另一个状态；两次脉冲后握手器回到 0，后续测量不受影响。
+            co_await wait_stimulate(port.clock);
+            port.io_force_stop = 1;
+            co_await wait_stimulate(port.clock);
+            port.io_force_stop = 0;
+            for(auto cycle{0zu}; cycle != 20zu; ++cycle)
+            {
+                co_await wait_verify(port.clock);
+                CHECK_EQ(port.io_out_valid, 0u);
+            }
+
             // 控制器已回到 idle：再把目标闸门改小，启动第二次测量，必须正常完成
             constexpr std::uint64_t second_gate{100zu};
             port.io_in_bits_target_gate = second_gate;

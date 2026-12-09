@@ -255,7 +255,7 @@ TEST_SUITE("DigitalPhaseMeterTop")
     TEST_CASE("reset keeps the AXI slave idle and returns control/status registers to their defaults")
     { run_case<bench_t>("DigitalPhaseMeterTop.reset", all_clocks, &reset_defaults); }
 
-    TEST_CASE("GATE_TARGET accepts byte strobes")
+    TEST_CASE("byte strobes, trigger-byte gating and unmapped offsets are handled correctly")
     { run_case<bench_t>("DigitalPhaseMeterTop.regs", all_clocks, &register_access); }
 
     TEST_CASE("GATE_TARGET accepts write-data-first ordering")
@@ -275,6 +275,74 @@ TEST_SUITE("DigitalPhaseMeterTop")
             co_await bench.bus.write_data_first(reg_gate_target, gate_slow);
             const std::uint32_t value{co_await bench.bus.read(reg_gate_target)};
             CHECK_EQ(value, gate_slow);
+
+            co_await bench.port.stimulate(2zu);
+            co_await eval_finish();
+        }};
+        ctx.add_task(scenario());
+
+        ctx.loop_until_finish(20_ms);
+        MESSAGE(ctx.stats());
+    }
+
+    TEST_CASE("AXI read/write responses are held until the host accepts them")
+    {
+        // AXI 允许主机延迟接收 B/R 响应：valid 与数据必须保持到握手，不能丢响应、不能变数据。
+        // 同时覆盖从口的两个 ready 输入为 0 时 valid 仍有效的情况。
+        dut_context_t ctx{ctx_opt};
+        ctx.set_base_name("DigitalPhaseMeterTop.backpressure");
+        bench_t bench{ctx.dut()};
+        ctx.add_task(generate_clock(bench.port.clock, clock_period));
+        ctx.add_task(generate_clock(bench.port.dsp_clock, dsp_period));
+        ctx.add_task(generate_clock(bench.port.ext_sig1, external_period));
+        ctx.add_task(generate_clock(bench.port.ext_sig2, external_period, external_offset));
+        ctx.add_task(generate_clock(bench.port.int_sig1, internal_period));
+        ctx.add_task(generate_clock(bench.port.int_sig2, internal_period, internal_offset));
+
+        const auto scenario{[&] -> task<void> {
+            co_await init_dut(bench.port, bench.bus);
+            auto& transport = bench.transport;
+
+            // ---- 写响应背压：bready=0 时 bvalid/bresp 必须保持 ----
+            transport.bready = 0;
+            transport.awaddr = ip_addr(reg_gate_target);
+            transport.awvalid = 1;
+            transport.wdata = gate_slow;
+            transport.wstrb = 0xF;
+            transport.wvalid = 1;
+            for(std::size_t i{0zu}; i != axi_timeout && transport.bvalid == 0u; ++i) { co_await bench.port.stimulate(); }
+            CHECK_EQ(transport.bvalid, 1u);
+            for(std::size_t i{0zu}; i != 4zu; ++i)
+            {
+                CHECK_EQ(transport.bvalid, 1u);
+                CHECK_EQ(static_cast<std::uint32_t>(transport.bresp), 0u);
+                co_await bench.port.stimulate();
+            }
+            transport.awvalid = 0;
+            transport.wvalid = 0;
+            transport.bready = 1;
+            for(std::size_t i{0zu}; i != axi_timeout && transport.bvalid != 0u; ++i) { co_await bench.port.stimulate(); }
+            CHECK_EQ(transport.bvalid, 0u);
+            CHECK_EQ(co_await bench.bus.read(reg_gate_target), gate_slow);
+
+            // ---- 读响应背压：rready=0 时 rvalid/rdata 必须保持 ----
+            transport.rready = 0;
+            transport.araddr = ip_addr(reg_gate_target);
+            transport.arvalid = 1;
+            for(std::size_t i{0zu}; i != axi_timeout && transport.rvalid == 0u; ++i) { co_await bench.port.stimulate(); }
+            CHECK_EQ(transport.rvalid, 1u);
+            const auto captured{static_cast<std::uint32_t>(transport.rdata)};
+            CHECK_EQ(captured, gate_slow);
+            for(std::size_t i{0zu}; i != 4zu; ++i)
+            {
+                CHECK_EQ(transport.rvalid, 1u);
+                CHECK_EQ(static_cast<std::uint32_t>(transport.rdata), captured);
+                co_await bench.port.stimulate();
+            }
+            transport.arvalid = 0;
+            transport.rready = 1;
+            for(std::size_t i{0zu}; i != axi_timeout && transport.rvalid != 0u; ++i) { co_await bench.port.stimulate(); }
+            CHECK_EQ(transport.rvalid, 0u);
 
             co_await bench.port.stimulate(2zu);
             co_await eval_finish();

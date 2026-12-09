@@ -228,7 +228,7 @@ TEST_SUITE("DigitalPhaseMeterTopA")
     TEST_CASE("reset keeps the UART slave idle and returns control/status registers to their defaults")
     { run_case<bench_t>("DigitalPhaseMeterTopA.reset", all_clocks, &reset_defaults); }
 
-    TEST_CASE("GATE_TARGET accepts byte strobes")
+    TEST_CASE("byte strobes, trigger-byte gating and unmapped offsets are handled correctly")
     { run_case<bench_t>("DigitalPhaseMeterTopA.regs", all_clocks, &register_access); }
 
     TEST_CASE("a measurement raises busy, sets the interrupt and latches a valid record")

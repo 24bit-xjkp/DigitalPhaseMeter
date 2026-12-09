@@ -404,6 +404,40 @@ export namespace dpm_top_test
         co_await bus.write(reg_gate_target, 0x5566'7788u, 0x3u);
         value = co_await bus.read(reg_gate_target);
         CHECK_EQ(value, 0x7788u);
+        // 只写高字节（strb[0] = 0）同样只改被选中的字节
+        co_await bus.write(reg_gate_target, 0xAABB'CCDDu, 0x2u);
+        value = co_await bus.read(reg_gate_target);
+        CHECK_EQ(value, 0xCC88u);
+        // 整字写全 1 / 全 0：确认 32 位寄存器每一位都能写入并原样读回
+        co_await bus.write(reg_gate_target, 0xFFFF'FFFFu);
+        value = co_await bus.read(reg_gate_target);
+        CHECK_EQ(value, 0xFFFF'FFFFu);
+        co_await bus.write(reg_gate_target, 0u);
+        value = co_await bus.read(reg_gate_target);
+        CHECK_EQ(value, 0u);
+
+        // CTRL / IRQ_STATUS / SIG_CTRL 的触发位都在字节 0：字节 0 未选通时整笔写被忽略，
+        // 不能启动测量、不能清标志、不能改变输入选择
+        co_await bus.write(reg_ctrl,
+                           bit_mask(ctrl_start) | bit_mask(ctrl_irq_enable) | bit_mask(ctrl_clear) | bit_mask(ctrl_force_stop),
+                           0x2u);
+        value = co_await bus.read(reg_ctrl);
+        CHECK_EQ(value, 0u);
+        value = co_await bus.read(reg_status);
+        check_status(value, false, false, false, false);
+
+        co_await bus.write(reg_sig_ctrl, bit_mask(sig_enable) | bit_mask(sig_select), 0x2u);
+        value = co_await bus.read(reg_sig_ctrl);
+        CHECK_EQ(value, 0u);
+
+        co_await bus.write(reg_irq_status, bit_mask(irq_pending) | bit_mask(irq_result_ack) | bit_mask(irq_lost_clear), 0x2u);
+        value = co_await bus.read(reg_irq_status);
+        check_irq_status(value, false, false, false);
+
+        // 未映射的寄存器索引（0x34 / 0x38 / 0x3C）读回 0，而不是别名到相邻寄存器
+        CHECK_EQ(co_await bus.read(0x34u), 0u);
+        CHECK_EQ(co_await bus.read(0x38u), 0u);
+        CHECK_EQ(co_await bus.read(0x3Cu), 0u);
 
         co_await port.stimulate(2zu);
         co_await eval_finish();
@@ -507,6 +541,23 @@ export namespace dpm_top_test
         check_status(value, false, true, true, true);
         value = co_await bus.read(reg_lost_count);
         CHECK_EQ(value, 2u);
+
+        // 字节 0 未选通时 IRQ_STATUS 的 W1C 不生效：三个标志与丢失计数都保持
+        co_await bus.write(reg_irq_status, bit_mask(irq_pending) | bit_mask(irq_result_ack) | bit_mask(irq_lost_clear), 0x2u);
+        value = co_await bus.read(reg_status);
+        check_status(value, false, true, true, true);
+        value = co_await bus.read(reg_lost_count);
+        CHECK_EQ(value, 2u);
+
+        // 写 IRQ_STATUS.b2 清丢失计数：只清 LOST_COUNT / STATUS.lost，
+        // 结果有效性与中断挂起位保持不变
+        co_await bus.write(reg_irq_status, bit_mask(irq_lost_clear));
+        value = co_await bus.read(reg_lost_count);
+        CHECK_EQ(value, 0u);
+        value = co_await bus.read(reg_status);
+        check_status(value, false, true, false, true);
+        value = co_await bus.read(reg_irq_status);
+        check_irq_status(value, true, true, false);
 
         // 留下的只有最后一条（序号 2、闸门目标是 C 的 20000）
         const auto record{co_await read_record(bus)};
@@ -633,6 +684,13 @@ export namespace dpm_top_test
         co_await port.stimulate(8zu);
         std::uint32_t value{co_await bus.read(reg_sig_status)};
         check_sig_status(value, false, false, true, true);  // 已锁定、仍选外部输入
+
+        // 只选片内源、不让能：选择位生效，但两路输出被门成恒低，sourceReady 必须为 0
+        co_await bus.write(reg_sig_ctrl, bit_mask(sig_select));
+        value = co_await bus.read(reg_sig_ctrl);
+        CHECK_EQ(value, bit_mask(sig_select));
+        value = co_await bus.read(reg_sig_status);
+        check_sig_status(value, false, true, true, false);
 
         // 使能片内源并切换到片内源
         co_await bus.write(reg_sig_ctrl, bit_mask(sig_enable) | bit_mask(sig_select));
