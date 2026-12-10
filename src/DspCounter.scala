@@ -1,7 +1,6 @@
 package DigitalPhaseMeter
 
 import scala.math.min
-import scala.util.chaining.*
 
 import chisel3.*
 import chisel3.experimental.prefix
@@ -80,11 +79,11 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
                     prefix(s"block$i"):
                         val cntBlockWidth = min(cntWidth - i * bitsPerBlock, bitsPerBlock)
                         val cntBlock = withReset((!clear).asAsyncReset) { RegInit(0.U(cntBlockWidth.W)) }
-                        cntBlockRef := cntBlock.tap(addAttribute(_, """abc_retime = "false""""))
+                        cntBlockRef := cntBlock
                         val next = cntBlock +& carryIn
                         cntBlock := next.tail(1)
                         val carry = RegNext(next.head(1))
-                        carry.tap(addAttribute(_, """abc_retime = "false""""))
+                        carry
         io.value := cntBlocks.asUInt.take(cntWidth)
 
     cfg.platform match
