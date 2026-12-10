@@ -40,7 +40,7 @@ TEST_SUITE("EdgeDetector")
 
         const auto verify{
             [&](bool rising) -> task<void> {
-                return verify_at(port.clock, [=, &port] { CHECK_EQ(port.io_trigger, rising); }, delay);
+                co_await verify_at(port.clock, [=, &port] { CHECK_EQ(port.io_trigger, rising); }, delay);
             },
         };
         const auto stimulate{
