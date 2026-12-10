@@ -256,10 +256,12 @@ uv run dpm-prepare-pdk                                         # 准备 ss/tt/ff
 `DigitalPhaseMeterPadFrame` 并消费它的 `filelist.f`）。Yosys 前端用 `read_slang` 读这份文件（顶层
 `DigitalPhaseMeterTop`，不定义任何平台宏），综合固定使用 `ss_100C_1v60`：
 `clockgate` 从 ss liberty 自动选 ICG 做时钟门控，`dfflibmap`、`read_liberty` 与
-ABC 分域时序映射也都用 ss。ABC 按域分别映射（dspClock 域 2222ps/450MHz、
-clock 域 20000ps/50MHz）；状态寄存器带 `fsm_encoding="auto"`，firtool 的
-`disallowPackedArrays` 让状态表下降成 `casez`，标准 `synth` 即可提取并重编码两个
-FSM（Yosys 为 one-hot）。OpenROAD 在 `asic/openroad/config.tcl` 同时读入 ss/tt/ff
+ABC 分域时序映射也都用 ss。ABC 分域映射：顶层只有 50MHz 的 clock 域，`map.tcl` 固定 `-D 20000`；dspClock
+域由 `synth_macro.ys` 按 `DPM_DSP_FREQ_MHZ`（默认 675MHz）单独映射。状态寄存器带
+`fsm_encoding="auto"`；firtool 保留 packed array，ASIC 的三个综合脚本在 `synth`
+前用 `proc` + `bmuxmap -pmux` 把状态转移表的 `$bmux` 展开成 `$pmux`，标准
+`synth` 即可提取并重编码两个 FSM（Yosys 为 one-hot）。OpenROAD 在
+`asic/openroad/config.tcl` 同时读入 ss/tt/ff
 三套 liberty 并定义 ss/tt/ff 三个 scene（MCMM），`dpm-asic-flow synth` 会先准备三个
 corner；floorplan 的 `-utilization 60` 即 0.6，UART 从口的 11 个 IO 按端口顺序
 平均约束到芯片左右两边。另有实验性的 `--padframe` 四边 pad 环（11 个 OVTV2

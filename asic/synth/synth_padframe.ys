@@ -34,6 +34,14 @@ read_verilog -lib -sv build/asic/padframe_power_blackboxes.v
 read_slang --std 1800-2023 --single-unit --best-effort-hierarchy -F build/asic/synth/filelist.f
 hierarchy -top DigitalPhaseMeterPadFrame
 
+# firtool 默认保留 packed array，FSM 的 `state <= _GEN[state]` 与寄存器堆读
+# mux 会被 slang 前端降低成 $bmux；$bmux 不在 fsm_detect/fsm_extract 支持的
+# mux 树里，不处理时状态机不会按 fsm_encoding="auto" 重编码。`synth` 内部
+# 先 proc 就立即跑 fsm，没有插入点，所以先显式 proc，再用 `bmuxmap -pmux`
+# 把 $bmux 展开成 $pmux（保留并行 case 语义；默认的 $mux 树会改变逻辑共享）。
+proc
+bmuxmap -pmux
+
 # 电源/地 pad 没有端口。给它们打 keep，避免 synth/opt_clean 删除；属性会写进
 # 最终网表，OpenROAD 读网表时实例仍在，再由 LEF 链接真实引脚。
 select -clear

@@ -26,6 +26,18 @@
 # 默认的 read_slang 会把层次展平成单个模块，这里保留层次，才能按模块边界分域。
 read_slang --std 1800-2023 --single-unit --best-effort-hierarchy -F build/asic/synth/filelist.f
 
+# firtool 默认用 packed array 表示 Vec/查找表（例如 FSM 的
+# `state <= _GEN[state]` 与寄存器堆读 mux `_GEN_0[addr]`），slang 前端把它们
+# 降低成 $bmux。$bmux 不在 fsm_detect/fsm_extract 支持的 mux 树里：不处理时
+# fsm_detect 报 “Doesn't look like a proper FSM”，状态寄存器不会按
+# fsm_encoding="auto" 重编码。标准 `synth` 的 coarse 阶段先 proc 再立即跑
+# fsm，没有插入点，因此在调用 `synth` 之前显式 proc 一次，再用
+# `bmuxmap -pmux` 把 $bmux 展开成 $pmux（后续 synth 里的 proc 是幂等的）。
+# -pmux 保留并行 case 语义，网表与旧的 casez 下降基本一致；默认的 $mux 树
+# 会改变逻辑共享，实测顶层面积更大。
+proc
+bmuxmap -pmux
+
 # 只保留 PhaseMeter 的模块边界：keep_hierarchy 给模块加属性，flatten 时该模块不
 # 展开，但它的子模块（DspCounter/EdgeDetector）照常压进 PhaseMeter；其余模块
 # （Controller/ControlRegs/AXI）全部压进顶层。这样设计只剩两个模块。
@@ -37,10 +49,10 @@ select -assert-any PhaseMeter$*
 
 # 通用综合：只做到 word-level 网表，组合逻辑留给 ABC 按 liberty 映射。
 #
-# RTL 里的 state 寄存器带 fsm_encoding="auto"，firtool 又用
-# disallowPackedArrays 把状态表下降成 `casez`（$mux/$pmux，而不是 $bmux），
-# 因此直接使用标准 `synth` 即可：它的 coarse 阶段在 `opt -nodffe -nosdff`
-# 之后运行 `fsm`，会按属性提取并重编码两个状态机（当前为 one-hot）。
+# RTL 里的 state 寄存器带 fsm_encoding="auto"；上面的 bmuxmap -pmux 已把
+# packed array 查找表展开成 $pmux，因此 `synth` 的 coarse 阶段在
+# `opt -nodffe -nosdff` 之后运行的 `fsm` 能按属性提取并重编码两个状态机
+# （当前为 one-hot）。
 # 不加 -flatten：PhaseMeter 的边界要留到 ABC 之后。
 synth -top DigitalPhaseMeterTop -noabc
 

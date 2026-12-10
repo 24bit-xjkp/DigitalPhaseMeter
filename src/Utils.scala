@@ -74,7 +74,8 @@ trait Main(using val cfg: Config = Config.default):
         val chiselArgs = args ++ Array("--target-dir", outputDir.toString(), "--warnings-as-errors")
         val firtoolOpts = Array(
             "-disable-all-randomization",
-            "--lowering-options=emittedLineLength=120,disallowPackedArrays",
+            "--lowering-options=emittedLineLength=120",
+            "--preserve-aggregate=1d-vec",
             "--verification-flavor=sva",
             "--warn-on-implicit-truncation",
             "--warn-on-unprocessed-annotations"

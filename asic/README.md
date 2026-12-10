@@ -288,12 +288,17 @@ write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/synth/dpm_a
   这样顶层和宏各自用自己的时序目标，不再需要按模块选择 `-D` 的 Tcl 脚本。
 * **`read_liberty -lib`**：为 `abc` 提供库单元的端口方向（否则会把所有引脚当成
   inout）。黑盒模块不会写进最终网表。
-* **FSM pass**：`Utils.scala` 的 firtoolOpts 带 `disallowPackedArrays`，
-  `switch(state)` 因此下降成 `casez`（RTLIL 里是 `$mux`/`$pmux`，不是 `$bmux`）；
-  `Controller` / `PhaseMeter` 又给 state 寄存器加了
-  `addAttribute(state, "fsm_encoding = \"auto\"")`。这两点对 FPGA 与 ASIC 两份
-  显式产物都生效，标准 `synth` 的 coarse 阶段就会提取并重编码两个状态机
-  （当前为 one-hot），不需要自定义 coarse 序列或 `bmuxmap`。
+* **FSM pass**：`Utils.scala` 的 firtoolOpts 保留 Chisel 默认的 packed array，
+  因此 FSM 的状态转移表会生成 `state <= _GEN[state]`，寄存器堆读 mux 也是
+  `_GEN_0[addr]`；slang 前端把这些查找表降低成 `$bmux`。`fsm_detect` /
+  `fsm_extract` 不认 `$bmux`，不处理时状态机不会被提取（日志里的
+  “Doesn't look like a proper FSM”）。三个综合脚本（`synth.ys` /
+  `synth_macro.ys` / `synth_padframe.ys`）因此在调用 `synth` 前显式做
+  `proc` + `bmuxmap -pmux`，把 `$bmux` 展开成 `$pmux`；`synth` 的 coarse 阶段
+  随后按 state 寄存器上的 `addAttribute(state, "fsm_encoding = \"auto\"")`
+  提取并重编码两个状态机（当前为 one-hot）。用 `-pmux` 而不是默认的 `$mux`
+  树，是为了保留并行 case 语义：两者功能等价，但 `$mux` 树会改变逻辑共享，
+  实测顶层综合面积比 `-pmux` 多约 1.9%。
 * **综合用 liberty**：`dpm-prepare-pdk` 生成去掉 `lpflow_*` 单元的副本。lpflow 是
   低功耗隔离单元，ABC 会把它们当普通逻辑使用，但其 SLEEP 控制/输出驱动不适合普通
   信号路径，容易在布线后留下 max transition 残余违例。
@@ -301,8 +306,9 @@ write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/synth/dpm_a
   避免 OpenROAD 里出现不可布线的 `one_`/`zero_` 常量网；布局阶段再由
   `repair_tie_fanout` 拆分扇出。
 
-当前综合网表共 1776 个标准单元，其中 262 个 `clkbuf_1`、215 个 `dfrtp_1`、
-10 个 `dfstp_1`、354 个 `dfxtp_1`、13 个 `dlclkp_1`。脚本末尾有三条自检：
+当前综合网表共 1598 个 HD 标准单元（另有 1 个 PhaseMeter 宏实例），其中 304 个
+`clkbuf_1`、155 个 `dfrtp_1`、9 个 `dfstp_1`、274 个 `dfxtp_1`、21 个
+`dlclkp_1`。脚本末尾有三条自检：
 `select -assert-any t:sky130_fd_sc_hd__dlclkp_1` 确认门控确实发生，
 `select -assert-none t:$dff ...` 确认没有残留内部 FF 单元，
 `select -assert-none t:$_*` 确认分域 ABC 没有漏掉组合单元。
@@ -1095,6 +1101,7 @@ padframe 的 LVS 已收敛，DRT DRC/天线都是 0；KLayout 只剩 8 条 PDK p
   `build/chisel/DigitalPhaseMeterTopA/`。
 
 Vivado/Verilator/xsim 消费前者，本目录消费后者；两份产物各自是独立的顶层模块，
-没有平台分支文件，也没有模块名后缀。`disallowPackedArrays` 与 state 上的
-`fsm_encoding` 是全局 firtool 选项 / RTL 属性，对两份产物都生效；两条流程各自按
-自己读到的那份 RTL 综合，不需要定义平台宏。
+没有平台分支文件，也没有模块名后缀。packed array 与 state 上的 `fsm_encoding`
+对两份产物都生效；FPGA 侧工具链原生支持 packed array，ASIC 侧由 Yosys 脚本里的
+`proc` + `bmuxmap -pmux` 展开，两条流程各自按自己读到的那份 RTL 综合，不需要
+定义平台宏。

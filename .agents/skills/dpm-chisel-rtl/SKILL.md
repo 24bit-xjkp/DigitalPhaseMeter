@@ -32,14 +32,21 @@ object EmitFooA extends Main(using Config.asic):
 - **`Config` 是位宽、平台实现与复位风格的唯一来源**：`Utils.scala` 的 `case class Config(platform, asicDspCounterPipeline, gateCntWidth, edgeCntWidth, phaseCntWidth, clockFrequency, uartOverSample)` 由 `Main` 提供默认 `given`（独立生成时用 `Config.default`/`Config.fpga`），各模块通过 `(using cfg: Config)` 取得，不再把位宽等作为构造参数层层传递；`clockFrequency`/`uartOverSample` 是分频器与 UART 的时钟/过采样参数。`Config.platform` 选择实现：`Platform.FPGA`（默认）用 DSP48E1 单级累加器计数器、`ResetSynchronizer` 返回同步复位 `Bool`；`Platform.ASIC`（`Config.asic`）用 `asicDspCounterPipeline` 级分段流水线计数器、复位为 `AsyncReset`。平台差异由不同的生成主类（`EmitFoo` / `EmitFooA`）显式选择并落到不同目录；**模块名不带平台后缀**，同一目录里也没有平台分支文件。
 - 输出目录为 `build/chisel/<Name>/`（每个平台的每个模块只有一份产物），`<Name>` 由主类名剥离 `Emit` 前缀得到（`EmitFoo` → `Foo`，`EmitFooA` → `FooA`）。需要与类名不同的目录名时显式传第二个参数。
 - 传给 firtool 的固定选项是 `-disable-all-randomization`、
-  `--lowering-options=emittedLineLength=120,disallowPackedArrays`、
+  `--lowering-options=emittedLineLength=120`、
   `--verification-flavor=sva`、`--warn-on-implicit-truncation` 与 `--warn-on-unprocessed-annotations`；
   `--split-verilog` 与 `--target-dir` 由 `emitSystemVerilog` 自动追加。**不要**加
   `-default-layer-specialization=enable`：它会把 `AssertProperty` 的断言直接内联到主 SV，丢失
   layer 提取，Vivado 综合会对每条并发断言报 `[Synth 8-2898]`（见下文「硬件断言与形式化」）。
-  `emittedLineLength` 只改输出格式（单行代码上限放宽到 120 字符）；`disallowPackedArrays`
-  把 `switch(state)` 下降成 `casez`（RTLIL 是 `$mux`/`$pmux`），Yosys 与 Vivado 都能直接提取
-  FSM，但它是全局选项，各平台的生成 SV 都会一起变化，改后要同时验证 FPGA 与 ASIC 两条流程。
+  `emittedLineLength` 只改输出格式（单行代码上限放宽到 120 字符）。**保留 Chisel 默认的
+  packed array**（不再加 `disallowPackedArrays`）：FSM 的状态转移表因此生成
+  `state <= _GEN[state]`，slang 前端会把它降低成 `$bmux`；`$bmux` 不在 Yosys
+  `fsm_detect`/`fsm_extract` 支持的 mux 树里，所以 ASIC 的三个综合脚本
+  （`asic/synth/synth.ys` / `synth_macro.ys` / `synth_padframe.ys`）都在调用 `synth`
+  之前显式 `proc` + `bmuxmap -pmux` 把它展开成 `$pmux`，标准 `synth` 的 coarse
+  阶段才能按 `fsm_encoding` 提取并重编码状态机。**不要**改回
+  `disallowPackedArrays`，也不要把 `bmuxmap` 换成默认的 `$mux` 树（功能等价，但
+  实测顶层综合面积约 +1.9%）。packed array 是全局选项，改生成选项或 RTL 里的
+  `Vec` 用法后要同时验证 FPGA（Vivado/Verilator/xsim 原生支持）与 ASIC 两条流程。
   位置注释保持
   firtool 默认的 `// <源文件> <行列>` 形式（没有开 `locationInfoStyle=wrapInAtSquareBracket`），
   路径按编译期系统属性 `chisel.project.root` 相对化。该项由 `build.mill` 设置：工程根同时写进该

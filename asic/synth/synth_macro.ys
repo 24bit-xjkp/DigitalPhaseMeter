@@ -17,6 +17,14 @@
 # build/chisel/PhaseMeterA/filelist.f 过滤得到（去掉 verification/ 断言）。
 read_slang --std 1800-2023 --single-unit -F build/asic/synth/filelist_macro.f
 
+# firtool 默认保留 packed array，FSM 的 `state <= _GEN[state]` 会被 slang 前端
+# 降低成 $bmux；fsm_detect/fsm_extract 不认这种 mux，状态机就不会按
+# fsm_encoding="auto" 重编码。`synth` 内部先 proc 就立即跑 fsm，没有插入点，
+# 所以先显式 proc，再用 `bmuxmap -pmux` 把 $bmux 展开成 $pmux（保留并行 case
+# 语义；默认的 $mux 树会改变逻辑共享）。
+proc
+bmuxmap -pmux
+
 # 通用综合：组合逻辑留给 ABC 按 liberty 映射；FSM 在 synth 的 coarse 阶段重编码。
 synth -top PhaseMeter -noabc
 select -clear
