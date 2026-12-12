@@ -6,18 +6,12 @@ import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
 
-class UartTxBundle extends Bundle:
-    val sig = Output(Bool())
-    val data = DeqIO(UInt(8.W))
-
-class UartRxBundle extends Bundle:
-    val sig = Input(Bool())
-    val data = ValidIO(UInt(8.W))
-
 class UartTx(using val cfg: Config) extends Module:
     private val mantissaWidth = cfg.uartClkDivMantissaWidth
     override def desiredName: String = s"UartTxM$mantissaWidth"
-    val io = IO(new UartTxBundle)
+    val io = IO(new Bundle:
+        val sig = Output(Bool())
+        val data = DeqIO(UInt(8.W)))
     // 移位寄存器末尾放两个停止位标记：第 9 个触发沿输出停止位，第 10 个触发沿
     // 把它移空并把 ready 拉高。这样 ready 在停止位完整发送完之前保持为假，
     // 背靠背发送时下一帧的起始位不会挤掉停止位。
@@ -52,19 +46,20 @@ class UartRx(using val cfg: Config) extends Module:
     private val overSample = cfg.uartOverSample
     override def desiredName: String = s"UartRxM${mantissaWidth}O$overSample"
     require(overSample >= 8)
-    val io = IO(new UartRxBundle)
+    val io = IO(new Bundle:
+        val sig = Input(Bool())
+        val data = ValidIO(UInt(8.W)))
     private val pipeline = noPrefix(MyShiftRegisters(io.sig, 3, true.B))
     private val sig = pipeline.last
-    private val trigger =
-        ClockDivider(cfg.clockFrequency.toDouble / cfg.uartBaudRate / overSample, true.B, mantissaWidth)
+    private val divider = cfg.clockFrequency.toDouble / cfg.uartBaudRate / overSample
+    private val trigger = dontTouch(WireInit(ClockDivider(divider, true.B, mantissaWidth)))
 
     private object StateEnum extends ChiselEnum { val sIdle, sStart, sSampling, sStop = Value }
     import StateEnum.*
     private val state = RegInit(sIdle)
     private val isIdle = dontTouch(state === sIdle)
 
-    private val sampleCounter = Counter(0 until overSample, trigger, isIdle)
-    private val (sampleCnt, sampleCntOverflow) = sampleCounter
+    private val (sampleCnt, sampleCntOverflow) = Counter(0 until overSample, trigger, isIdle)
     sampleCnt.suggestName("sampleCnt")
     sampleCntOverflow.suggestName("sampleCntOverflow")
     private def genSample =

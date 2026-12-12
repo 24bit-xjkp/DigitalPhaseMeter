@@ -7,12 +7,9 @@ import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
 
-class ClockDividerIO extends Bundle:
-    val out = Output(Bool())
-
 class ClockDivider(val divider: Double, val mantissaWidth: Int = 4)(using val cfg: Config) extends Module:
     require(divider >= 2 && mantissaWidth > 0)
-    val io = IO(ClockDividerIO())
+    val io = IO(new Bundle { val out = Output(Bool()) })
     private val mod1 = divider.toInt - 1
     private val mod2 = mod1 + 1
     private val mantissaStep = round((divider - divider.toInt) * (1 << mantissaWidth))

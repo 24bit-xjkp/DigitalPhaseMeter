@@ -55,8 +55,7 @@ class UartSlave(using val cfg: Config) extends Module:
         addr := rxData.bits.take(4)
         strb := rxData.bits.head(4)
     private val byteCntEnable = WireDefault(false.B)
-    private val byteCounter = Counter(0 until 4, byteCntEnable, isIdle)
-    private val (byteCnt, byteCntOverflow) = byteCounter
+    private val (byteCnt, byteCntOverflow) = Counter(0 until 4, byteCntEnable, isIdle)
     byteCnt.suggestName("byteCnt")
     byteCntOverflow.suggestName("byteCntOverflow")
 
