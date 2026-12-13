@@ -74,11 +74,13 @@ trait Main(using val cfg: Config = Config.default):
         val chiselArgs = args ++ Array("--target-dir", outputDir.toString(), "--warnings-as-errors")
         val firtoolOpts = Array(
             "-disable-all-randomization",
-            "--lowering-options=emittedLineLength=120",
+            "--lowering-options=emittedLineLength=120,svVarDeclStyle=logic,disallowLocalVariables,disallowPortDeclSharing",
             "--preserve-aggregate=1d-vec",
             "--verification-flavor=sva",
             "--warn-on-implicit-truncation",
-            "--warn-on-unprocessed-annotations"
+            "--warn-on-unprocessed-annotations",
+            "--lint-static-asserts",
+            "--lint-xmrs-in-design"
         )
         Files.createDirectories(outputDir)
         ChiselStage.emitSystemVerilogFile(genModule, chiselArgs, firtoolOpts)

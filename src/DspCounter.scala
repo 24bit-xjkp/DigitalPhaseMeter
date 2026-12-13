@@ -64,26 +64,15 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
         io.value := cnt
     private val depth = cfg.asicDspCounterPipeline
     private val bitsPerBlock = (cntWidth + depth - 1) / depth
-    private def genPipelineCounter =
-        // retime 实验：分段流水线（段寄存器 + 进位寄存器）都标 abc_retime = "false"；
-        // synth_retime.ys 据此在 ABC 之前把这些 FF 先映射成库单元，避免 dretime 把流水线拆平。
-        // 自定义属性对不跑 retime 的交付基线没有副作用。
-        val cntBlocks = Wire(Vec(depth, UInt(bitsPerBlock.W)))
-        val lowClear = !io.clear
-        val clearPipeline = VecInit(lowClear +: ShiftRegisters(lowClear, depth - 1))
-        cntBlocks
-            .lazyZip(clearPipeline)
-            .lazyZip(cntBlocks.indices)
-            .foldLeft(io.enable.asUInt):
-                case (carryIn, (cntBlockRef, clear, i)) =>
-                    prefix(s"block$i"):
-                        val cntBlockWidth = min(cntWidth - i * bitsPerBlock, bitsPerBlock)
-                        val cntBlock = withReset((!clear).asAsyncReset) { RegInit(0.U(cntBlockWidth.W)) }
-                        cntBlockRef := cntBlock
-                        val next = cntBlock +& carryIn
-                        cntBlock := next.tail(1)
-                        val carry = RegNext(next.head(1))
-                        carry
+    private def genPipelineCounter() =
+        val (_, _, cntBlocks) = (0 until depth).foldLeft((io.enable, !io.clear, 0.U(0.W))):
+            case ((carryIn, clearIn, cntBlocks), i) =>
+                prefix(s"block$i"):
+                    val cntBlockN = 1 << min(cntWidth - i * bitsPerBlock, bitsPerBlock)
+                    val lowClear = (!clearIn).asAsyncReset
+                    val (cnt, wrap) = withReset(lowClear) { Counter(carryIn, cntBlockN) }
+                    val (carry, clear) = (RegNext(wrap), RegNext(clearIn))
+                    (carry, clear, Cat(cnt, cntBlocks))
         io.value := cntBlocks.asUInt.take(cntWidth)
 
     cfg.platform match
@@ -92,7 +81,7 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
             require(depth >= 1)
             val blocks = (cntWidth + bitsPerBlock - 1) / bitsPerBlock
             require(depth == blocks, s"流水线设定深度为$depth，实际为$blocks")
-            if depth == 1 then genCounter(false) else genPipelineCounter
+            if depth == 1 then genCounter(false) else genPipelineCounter()
 
 object DspCounter:
     def apply(cntWidth: Int, clear: Bool, enable: Bool)(using cfg: Config): UInt =
