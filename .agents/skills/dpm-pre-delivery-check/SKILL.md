@@ -80,7 +80,8 @@ scalafmt                               # 格式化；scalafmt --test 只检查�
   - 不加 Scala 2 时代的 lint 选项：Scala 3.10 已移除 `-Xlint`、`-Wdead-code`、`-Xcheckinit` 与 `-Ymacro-annotations`，这些选项会被编译器当作 bad option 忽略，在 `-Werror` 下直接导致编译失败。Chisel 匿名 `Bundle`/反射调用由 `-language:reflectiveCalls` 放行。
   - 不启用 `-Wsafe-init`：它是 Scala 3 里替代 `-Xcheckinit` 的静态初始化检查，但会把 Chisel `Module` 的构造模式大量误报成「未初始化对象」，本仓库每个模块都会告警。
   - 不启用 `-Wvalue-discard` 与 `-Wnonunit-statement`：Chisel 的 `when(...)` 返回 `WhenContext` 且几乎总在语句位置，这两条会把所有条件赋值误报成 unused value。
-- **误报的处理约定**：确属误报时用行内 `// scalafix:off <Rule>` / `// scalafix:on <Rule>` 精确抑制并写清原因；编译器告警用 `@nowarn` 精确抑制，不要整体关闭规则或检查项。本仓库当前没有需要抑制的告警。
+  - 保留 `-Wconf:msg=Internal error in extracting SemanticDB:s`：`./mill fix` 的 SemanticDB 编译复用 `scalacOptions`，而 Mill 1.4.1 只从该编译里剔除 `-Xfatal-warnings`、未剔除 Scala 3 中等价的 `-Werror`；Scala 3.10.1 的 SemanticDB 提取器在 Chisel 插件生成的匿名 `Bundle` 细化类型上会发工具内部告警，缺了这条会让 `./mill fix` 失败。它按消息精确匹配，普通 `compile` 不跑 SemanticDB 提取，其余告警仍由 `-Werror` 拦截；升级 Mill/Scala 后确认上游已修复时，可重新验证 `./mill fix` 再移除。
+- **误报的处理约定**：确属误报时用行内 `// scalafix:off <Rule>` / `// scalafix:on <Rule>` 精确抑制并写清原因；编译器告警用 `@nowarn` 精确抑制，不要整体关闭规则或检查项。本仓库当前除上面的 SemanticDB 工具告警外没有需要抑制的告警。
 - **覆盖范围**：Scalafix 只作用于 `src`（Mill 模块源码，Scala 3）。`build.mill` 是 Mill 构建定义（也用 Scala 3，由 Mill 自己编译），不在 Scalafix 规则范围内，其编译错误与格式问题要单独处理。
 - 当前代码里已按下述方式处理过这类告警，改动时不要重新引入：5 处未使用 import 已删除，导入分组顺序统一交给 `OrganizeImports` 维护；`CdcToggleHandShake.Sender.send` 改成显式空参列表的 `def send(): Unit`（原 nullary-unit 写法容易被误当纯函数调用）；`EdgeDetector` 对 `Enumeration` 的 match 补 `case _` 覆盖 `both`（`Type` 不是 sealed 类型，行为不变）。
 

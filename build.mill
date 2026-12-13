@@ -32,12 +32,19 @@ object `package` extends ScalaModule with ScalafixModule:
     override def repositoriesTask = Task.Anon:
         super.repositoriesTask() :+ MavenRepository("https://central.sonatype.com/repository/maven-snapshots")
 
+    // Scalafix 的语义分析以 Mill 的 SemanticDB 编译为前置步骤，而该编译复用这里的 scalacOptions。
+    // Mill 1.4.1 会从 SemanticDB 编译参数里剔除 `-Xfatal-warnings`，但没有剔除 Scala 3 中与它等价
+    // 的 `-Werror`；Scala 3.10.1 的 SemanticDB 提取器在 Chisel 插件生成的匿名 `Bundle` 细化类型
+    // 上会发出一条工具内部告警（“Internal error in extracting SemanticDB ...”），在 `-Werror` 下
+    // 被升级成编译失败，使 `./mill fix` 报错。该告警只在 `-Xsemanticdb` 编译中出现，普通编译不会
+    // 产生；这里按消息精确抑制它，其余告警仍由 `-Werror` 拦截。
     def scalacOptions = Seq(
         "-deprecation",
         "-feature",
         "-Wunused:imports,privates,locals,patvars,implicits,explicits",
         "-Werror",
-        "-source:future-migration"
+        "-source:future-migration",
+        "-Wconf:msg=Internal error in extracting SemanticDB:s"
     )
 
     // 避免Scala 3.10在JDK 24+上产生Unsafe.objectFieldOffset警告
