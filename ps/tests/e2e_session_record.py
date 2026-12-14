@@ -16,6 +16,7 @@ import json
 import os
 import struct
 import sys
+from collections.abc import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,7 +90,7 @@ def main() -> int:
     print("== pty 会话记录（host_main --device /dev/pts/N）==")
     print(f"-- 服务端: {args.host_main}；金标准: {args.golden}\n")
 
-    def show_fields(cmd: int, payload: bytes, fmt) -> bytes:
+    def show_fields(cmd: int, payload: bytes, fmt: Callable[[bytes], str] | None) -> bytes:
         """发命令、打印帧，再按需打印解析后的字段（避免 f-string 提前求值）。"""
         code, pl = show(sv, cmd, payload)
         if code == (cmd | 0x80) and fmt is not None:

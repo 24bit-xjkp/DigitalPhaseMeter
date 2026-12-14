@@ -19,13 +19,15 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from dpm_host import cli
 from dpm_host import mathx as M
 from dpm_host import protocol as P
 from dpm_host import sig as S
-from dpm_host.client import DpmClient
+from dpm_host.client import DpmClient, SerialTransport
 
 HOST_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -77,7 +79,7 @@ class SimServerProcess:
 
 
 @pytest.fixture
-def sim_server(tmp_path):
+def sim_server(tmp_path: Path) -> Iterator[Callable[..., SimServerProcess]]:
     """启动 `sim_server` 子进程的工厂：用例结束（含失败）时统一回收。"""
     servers: list[SimServerProcess] = []
 
@@ -92,13 +94,13 @@ def sim_server(tmp_path):
 
 
 @pytest.fixture
-def server(sim_server, request):
+def server(sim_server: Callable[..., SimServerProcess], request: pytest.FixtureRequest) -> SimServerProcess:
     """按 `indirect` 参数启动的 sim_server（参数即命令行附加选项）。"""
     return sim_server(*getattr(request, "param", ()))
 
 
 @pytest.fixture
-def client(server):
+def client(server: SimServerProcess) -> Iterator[DpmClient]:
     """已 PING 通的客户端（timeout=1.0、retries=1，与原 setUp 一致）。"""
     cli = DpmClient(port=server.slave, timeout=1.0, retries=1)
     try:
@@ -283,7 +285,7 @@ def test_monitor_samples(client: DpmClient) -> None:
 @pytest.mark.slow
 def test_monitor_over_stream(client: DpmClient) -> None:
     """流模式：连续测量 + 0xE1 通知，直到至少收到 3 条。"""
-    received = []
+    received: list[P.StreamData] = []
     client.on_stream_data = received.append
     client.stream(True, 10)
     client.set_mode(P.MODE_CONTINUOUS)
@@ -313,7 +315,7 @@ def test_clear_and_reset(client: DpmClient) -> None:
     client.reset_counters()
 
 
-def test_stop_aborts_a_stuck_measurement(sim_server) -> None:
+def test_stop_aborts_a_stuck_measurement(sim_server: Callable[..., SimServerProcess]) -> None:
     """STOP：源没有边沿时强制中止在途测量、撤销 busy，之后仍能正常测量。
 
     这是 ``STOP`` 与 ``CLEAR`` 的关键区别：``CLEAR`` 不清 ``busy``、也不中止测量。
@@ -351,7 +353,7 @@ def test_stop_aborts_a_stuck_measurement(sim_server) -> None:
         cli.close()
 
 
-def test_stop_aborts_a_local_wait(sim_server) -> None:
+def test_stop_aborts_a_local_wait(sim_server: Callable[..., SimServerProcess]) -> None:
     """STOP 也打断本地的结果轮询：等待线程立即退出，不用等完整个闸门预算。"""
     srv = sim_server("--source", "ext", "--ext-disable")
     cli = DpmClient(port=srv.slave, timeout=1.0, retries=1)
@@ -381,7 +383,7 @@ def test_stop_aborts_a_local_wait(sim_server) -> None:
         cli.close()
 
 
-def test_cli_stop(sim_server, capsys) -> None:
+def test_cli_stop(sim_server: Callable[..., SimServerProcess], capsys: pytest.CaptureFixture[str]) -> None:
     """CLI `stop` 子命令走通（空闲时 STOP 幂等成功）。"""
     srv = sim_server("--source", "ext", "--ext-disable")
     assert cli.main(["--port", srv.slave, "stop"]) == 0
@@ -401,7 +403,9 @@ def test_error_response_raises(client: DpmClient) -> None:
 @CONTROLLABLE
 def test_bad_frames_are_ignored(client: DpmClient) -> None:
     """往串口灌坏帧（噪声 + 坏 CRC），服务端必须继续正常工作。"""
-    ser = client._transport._ser  # 测试里直接用底层串口（pyserial）
+    transport = client._transport
+    assert isinstance(transport, SerialTransport)
+    ser = transport._ser  # 测试里直接用底层串口（pyserial）
     good = P.encode_frame(P.Cmd.PING)
     bad = bytearray(good)
     bad[-1] ^= 0xFF
@@ -440,13 +444,13 @@ def test_phase_is_fixed_at_90deg(client: DpmClient) -> None:
 
 
 @pytest.fixture
-def no_sig_server(sim_server):
+def no_sig_server(sim_server: Callable[..., SimServerProcess]) -> SimServerProcess:
     """`--no-sig-enable`：片内源不使能 → 两路恒低 → 测量永不完成。"""
     return sim_server("--no-sig-enable")
 
 
 @pytest.fixture
-def timeout_client(no_sig_server):
+def timeout_client(no_sig_server: SimServerProcess) -> Iterator[DpmClient]:
     """短超时、不重试的客户端（连到 `--no-sig-enable` 的服务端）。"""
     cli = DpmClient(port=no_sig_server.slave, timeout=0.3, retries=0)
     try:
@@ -672,7 +676,7 @@ def test_default_gate_keeps_short_timeout() -> None:
 
 
 @pytest.mark.slow
-def test_long_gate_measurement_does_not_time_out(sim_server) -> None:
+def test_long_gate_measurement_does_not_time_out(sim_server: Callable[..., SimServerProcess]) -> None:
     """端到端：`sim_server --gate 120000000`（2.4s 闸门）的测量正常读回，不报超时。
 
     修复前：等结果预算固定 2.0s < 2.4s 闸门窗口 → `wait_meas(timeout=2.0)` 必然抛
@@ -743,7 +747,7 @@ class NotificationPeer:
 
 
 @pytest.fixture
-def peer_client():
+def peer_client() -> Iterator[tuple[NotificationPeer, DpmClient]]:
     """（外来对端, 客户端）：客户端 timeout=1.0，且不打印日志。"""
     peer = NotificationPeer()
     cli = DpmClient(port=peer.port, timeout=1.0, log=lambda _m: None)
@@ -754,7 +758,9 @@ def peer_client():
         peer.close()
 
 
-def test_stream_and_event_are_dispatched_as_notifications(peer_client, monkeypatch) -> None:
+def test_stream_and_event_are_dispatched_as_notifications(
+    peer_client: tuple[NotificationPeer, DpmClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
     peer, client = peer_client
     peer.send_notifications = True  # 让对端在第一次 PING 后主动发两条通知
     streams: list[P.StreamData] = []
@@ -776,7 +782,7 @@ def test_stream_and_event_are_dispatched_as_notifications(peer_client, monkeypat
     assert client.stats.unexpected == 0
 
 
-def test_unknown_notification_code_is_ignored(peer_client) -> None:
+def test_unknown_notification_code_is_ignored(peer_client: tuple[NotificationPeer, DpmClient]) -> None:
     """0xE0..0xEF 里的未知通知码：忽略并计数，不影响事务。"""
     peer, client = peer_client
     client.ping()  # 先建立连接
@@ -787,7 +793,7 @@ def test_unknown_notification_code_is_ignored(peer_client) -> None:
     assert client.stats.unexpected == 0
 
 
-def test_notification_codes_are_not_confused_with_responses(peer_client) -> None:
+def test_notification_codes_are_not_confused_with_responses(peer_client: tuple[NotificationPeer, DpmClient]) -> None:
     """0x81/0x82 只按响应处理：伪造一个 26 字节的 0x81 不会被当成 STREAM_DATA。"""
     peer, client = peer_client
     streams: list[P.StreamData] = []
@@ -874,7 +880,7 @@ class BusyResultPeer:
 
 
 @pytest.fixture
-def busy_peer_client():
+def busy_peer_client() -> Iterator[tuple[BusyResultPeer, DpmClient]]:
     """（ERR_BUSY 对端, 客户端）：客户端 timeout=1.0、不打印日志。"""
     peer = BusyResultPeer()
     cli = DpmClient(port=peer.port, timeout=1.0, log=lambda _m: None)
@@ -885,7 +891,7 @@ def busy_peer_client():
         peer.close()
 
 
-def test_get_result_err_busy_is_polled_by_wait_result(busy_peer_client) -> None:
+def test_get_result_err_busy_is_polled_by_wait_result(busy_peer_client: tuple[BusyResultPeer, DpmClient]) -> None:
     """`wait_result`：`GET_RESULT` 回 ERR_BUSY 时继续轮询，最终报**超时**而不是设备错误。"""
     peer, client = busy_peer_client
     with pytest.raises(P.DpmTimeoutError) as excinfo:
@@ -898,7 +904,7 @@ def test_get_result_err_busy_is_polled_by_wait_result(busy_peer_client) -> None:
     assert "外部引脚" in str(excinfo.value)
 
 
-def test_get_result_err_busy_is_polled_by_wait_meas(busy_peer_client) -> None:
+def test_get_result_err_busy_is_polled_by_wait_meas(busy_peer_client: tuple[BusyResultPeer, DpmClient]) -> None:
     """`wait_meas`：同一条 ERR_BUSY 在 GET_MEAS 与 GET_RESULT 两条路径上都不致命。"""
     peer, client = busy_peer_client
     assert client.start()  # START 成功，随后测量永不完成
@@ -922,7 +928,9 @@ def test_no_result_diagnostic_reports_internal_source() -> None:
     assert "等待测量结果超时" in client._no_result_detail(None)
 
 
-def test_cli_status_and_meas_survive_busy_get_meas(busy_peer_client, capsys) -> None:
+def test_cli_status_and_meas_survive_busy_get_meas(
+    busy_peer_client: tuple[BusyResultPeer, DpmClient], capsys: pytest.CaptureFixture[str]
+) -> None:
     """CLI `status` / `meas`：结果槽里有未读旧结果、而 `GET_MEAS` 回 `ERR_BUSY` 时不许报设备错误。
 
     这是上面 `BusyResultPeer` 场景的 CLI 版：`--no-wait` 启动过一次测量、结果没人读走，

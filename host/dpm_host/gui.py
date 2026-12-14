@@ -35,9 +35,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QBrush, QCloseEvent, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -354,7 +355,7 @@ class DpmGuiApp(QMainWindow):
 
         self.client: DpmClient | None = None
         self.semantics = S.current_semantics()
-        self.last_rows: list[dict] = []
+        self.last_rows: list[dict[str, Any]] = []
         self._continuous = False
         self._scan_cancel = threading.Event()
 
@@ -1197,7 +1198,7 @@ class DpmGuiApp(QMainWindow):
         self._scan_cancel.clear()
 
         def job() -> None:
-            rows: list[dict] = []
+            rows: list[dict[str, Any]] = []
             done = 0
             try:
                 client.set_source(P.SOURCE_INTERNAL)
@@ -1280,7 +1281,7 @@ class DpmGuiApp(QMainWindow):
         self.scan_progress.setValue(done)
 
     @Slot(list, str)
-    def _on_scan_done(self, rows: list[dict], message: str) -> None:
+    def _on_scan_done(self, rows: list[dict[str, Any]], message: str) -> None:
         self.last_rows = list(rows)
         self.log(f"{message}（本次 {len(rows)} 行；可导出 CSV）")
         errors = [abs(r["err_deg"]) for r in rows if r.get("err_deg") is not None]
@@ -1312,7 +1313,7 @@ class DpmGuiApp(QMainWindow):
 
     # ------------------------------------------------------------ 生命周期
 
-    def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名约定
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt 命名约定
         self._continuous = False
         self._scan_cancel.set()
         client, self.client = self.client, None

@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import time
+from typing import Any
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOF = 0xA5
@@ -91,11 +92,11 @@ def u16(v: int) -> bytes:
 
 
 def rd_u32(b: bytes, off: int) -> int:
-    return struct.unpack_from("<I", b, off)[0]
+    return int(struct.unpack_from("<I", b, off)[0])
 
 
 def rd_u16(b: bytes, off: int) -> int:
-    return struct.unpack_from("<H", b, off)[0]
+    return int(struct.unpack_from("<H", b, off)[0])
 
 
 def is_notification(code: int, payload: bytes) -> bool:
@@ -114,7 +115,15 @@ def is_notification(code: int, payload: bytes) -> bool:
 class Server:
     """在 pty 上跑 host_main 的客户端。"""
 
-    def __init__(self, host_main: str, extra: list[str] | None = None, freq=25_000_000, phase=90_000, gate=2000, verbose=False):
+    def __init__(
+        self,
+        host_main: str,
+        extra: list[str] | None = None,
+        freq: int = 25_000_000,
+        phase: int = 90_000,
+        gate: int = 2000,
+        verbose: bool = False,
+    ):
         self.master, slave = pty.openpty()
         self.path = os.ttyname(slave)
         argv = [host_main, "--device", self.path, "--freq-hz", str(freq), "--phase-mdeg", str(phase), "--gate", str(gate)]
@@ -235,15 +244,18 @@ class Server:
         return rc
 
     def stderr(self) -> str:
+        stderr = self.proc.stderr
+        if stderr is None:
+            return ""
         try:
-            return self.proc.stderr.read().decode(errors="replace")
+            return stderr.read().decode(errors="replace")
         except Exception:
             return ""
 
 
 # ----------------------------------------------------------------- 断言工具
 
-RESULTS = []
+RESULTS: list[tuple[str, bool, str]] = []
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -330,7 +342,7 @@ def test_identify_status(sv: Server) -> None:
     check("GET_STATUS gateTarget = 2000", gate == 2000, str(gate))
     check(
         "GET_STATUS 默认片内源 ready+locked",
-        (sigs & DPM_SIGST_ENABLE) and (sigs & DPM_SIGST_SELECT) and (sigs & DPM_SIGST_LOCKED) and (sigs & DPM_SIGST_READY),
+        bool((sigs & DPM_SIGST_ENABLE) and (sigs & DPM_SIGST_SELECT) and (sigs & DPM_SIGST_LOCKED) and (sigs & DPM_SIGST_READY)),
         hex(sigs),
     )
     check("GET_STATUS 不忙且无未读结果", (status & (DPM_STATUS_BUSY | DPM_STATUS_RESULT_VALID)) == 0, hex(status))
@@ -353,10 +365,10 @@ def test_gate_mode_source(sv: Server) -> None:
 
     pl = sv.expect_ok(CMD_SET_SOURCE, bytes([0]))
     sigs = rd_u32(pl, 0)
-    check("SET_SOURCE(0) 外部源恒 ready", (sigs & DPM_SIGST_READY) and not (sigs & DPM_SIGST_SELECT), hex(sigs))
+    check("SET_SOURCE(0) 外部源恒 ready", bool((sigs & DPM_SIGST_READY) and not (sigs & DPM_SIGST_SELECT)), hex(sigs))
     sv.expect_err(CMD_SET_SOURCE, ERR_PARAM, bytes([2]))
     pl = sv.expect_ok(CMD_SET_SOURCE, bytes([1]))
-    check("SET_SOURCE(1) 片内源 ready", rd_u32(pl, 0) & DPM_SIGST_READY, pl.hex())
+    check("SET_SOURCE(1) 片内源 ready", bool(rd_u32(pl, 0) & DPM_SIGST_READY), pl.hex())
 
     pl = sv.expect_ok(CMD_STREAM, bytes([1]) + u16(5))
     check("STREAM(1,5ms) 回显", pl == bytes([1]) + u16(5), pl.hex())
@@ -368,7 +380,7 @@ def test_gate_mode_source(sv: Server) -> None:
     sv.expect_ok(CMD_RESET_COUNTERS, b"")
 
 
-def test_sig_and_golden(sv: Server, golden: dict, verbose: bool) -> None:
+def test_sig_and_golden(sv: Server, golden: dict[str, Any], verbose: bool) -> None:
     """10 个冻结频点 × 逐频点相位点（含 >180°）：求解结果与 golden 一致，测量值也一致。
 
     相位说明（方案 A）：相位由 PS 直接编码进 MMCM 的 PHASE_MUX（1/8 VCO 周期）+
@@ -535,7 +547,7 @@ def test_result_clear(sv: Server) -> None:
     check("再次 CLEAR 后结果清零", pl[0] == 0, pl.hex())
 
 
-def wait_until_done(sv: Server, timeout: float = 5.0) -> dict:
+def wait_until_done(sv: Server, timeout: float = 5.0) -> dict[str, int]:
     """轮询 GET_STATUS 直到 busy=0 且有未读结果（resultValid=1）。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -601,14 +613,14 @@ def test_lost_and_events(sv: Server) -> None:
     sv.expect_ok(CMD_SET_GATE, u32(2000))
 
 
-def test_continuous(sv: Server, golden: dict) -> None:
+def test_continuous(sv: Server, golden: dict[str, Any]) -> None:
     """连续模式：结果读走后立即重启，seq 递增且不丢。"""
     sv.expect_ok(CMD_CLEAR)
     sv.expect_ok(CMD_SET_SIG, u32(15_000_000) + u32(45_000), timeout=10.0)
     sv.expect_ok(CMD_STREAM, bytes([1]) + u16(1))
     sv.expect_ok(CMD_SET_MODE, bytes([1]))
 
-    seqs = []
+    seqs: list[tuple[int, int, int, int, int, int]] = []
     deadline = time.time() + 4.0
     while time.time() < deadline and len(seqs) < 3:
         f = sv.next_frame(0.3)
@@ -640,7 +652,7 @@ def test_continuous(sv: Server, golden: dict) -> None:
     check("STOP 后不会自动重启测量", (rd_u32(pl, 0) & DPM_STATUS_BUSY) == 0, hex(rd_u32(pl, 0)))
 
 
-def test_external_source(host_main: str, golden: dict) -> None:
+def test_external_source(host_main: str, golden: dict[str, Any]) -> None:
     """外部源两条路径（与真实 PL 一致）。
 
     1. 默认（外部引脚没接信号）：`START` 后测量停在「等参考沿」，
@@ -754,7 +766,7 @@ def test_long_gate_bounded_wait(host_main: str) -> None:
         check("长闸门实例按 SIGTERM 干净退出（码 0）", rc == 0, f"rc={rc}")
 
 
-def test_unlocked_internal(host_main: str, golden: dict) -> None:
+def test_unlocked_internal(host_main: str, golden: dict[str, Any]) -> None:
     """未锁定时：SET_SOURCE(1) 与 SET_SIG 都必须回 ERR_BUSY，且 GET_STATUS 显示未锁定。"""
     sv = Server(host_main, extra=["--unlock"], verbose=False)
     try:

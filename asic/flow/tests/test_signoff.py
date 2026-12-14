@@ -118,7 +118,9 @@ def test_power_summaries_pick_worst_points(tmp_path: Path) -> None:
     em.write_text("Layer0,X0,Y0,Layer1,X1,Y1,Current\n" "met4,1,2,met5,1,3,0.0001\n" "met4,5,6,met5,5,7,0.0003\n")
     summary = summarize_em_csv(em)
     assert summary["max_segment_current_a"] == 0.0003
-    assert summary["max_segment"]["layer"] == "met4"
+    max_segment = summary["max_segment"]
+    assert isinstance(max_segment, dict)
+    assert max_segment["layer"] == "met4"
 
 
 def test_filter_synth_liberty_excludes_known_bad_hd_cell(tmp_path: Path) -> None:

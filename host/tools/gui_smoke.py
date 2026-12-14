@@ -28,7 +28,9 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 HOST_DIR = Path(__file__).resolve().parents[1]
 REPO = HOST_DIR.parent
@@ -36,8 +38,19 @@ sys.path.insert(0, str(HOST_DIR))
 
 from dpm_host import gui as G  # noqa: E402
 from dpm_host import protocol as P  # noqa: E402
+from dpm_host.client import scan_rows_to_csv  # noqa: E402
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+
+
+def _seq(*actions: Callable[[], object]) -> Callable[[], None]:
+    """把若干无返回值操作按顺序串成一个动作（避免在元组表达式里使用无返回值函数）。"""
+
+    def run() -> None:
+        for action in actions:
+            action()
+
+    return run
 
 
 def start_sim_server(link: Path) -> subprocess.Popen[bytes]:
@@ -65,14 +78,14 @@ def start_sim_server(link: Path) -> subprocess.Popen[bytes]:
 class Smoke:
     """一个极简的步骤驱动器：把 GUI 的操作排成队，用 QTimer 逐拍推进。"""
 
-    def __init__(self, app: QApplication, window: G.DpmGuiApp, out) -> None:
+    def __init__(self, app: QApplication, window: G.DpmGuiApp, out: TextIO) -> None:
         self.app = app
         self.win = window
         self.out = out
-        self.steps: list[tuple[str, float, object]] = []
+        self.steps: list[tuple[str, float, Callable[[], object]]] = []
         self.failures: list[str] = []
 
-    def add(self, name: str, delay: float, action: object) -> None:
+    def add(self, name: str, delay: float, action: Callable[[], object]) -> None:
         self.steps.append((name, delay, action))
 
     def log(self, message: str) -> None:
@@ -127,7 +140,12 @@ def main() -> int:
         sim = start_sim_server(link)
         port = str(link)
 
-    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app_instance = QApplication.instance()
+    if app_instance is None:
+        app = QApplication(sys.argv[:1])
+    else:
+        assert isinstance(app_instance, QApplication)
+        app = app_instance
     window = G.DpmGuiApp(port=port, timeout=0.5)
     window.show()
 
@@ -169,10 +187,10 @@ def main() -> int:
         smoke.add(
             "设置片内源 6MHz/22.5°",
             0.3,
-            lambda: (
-                window.freq_edit.setText("6MHz"),
-                window.phase_spin.setValue(22.5),
-                window.after_set_sig(),
+            _seq(
+                lambda: window.freq_edit.setText("6MHz"),
+                lambda: window.phase_spin.setValue(22.5),
+                lambda: window.after_set_sig(),
             ),
         )
         smoke.add("单次测量（6MHz/22.5°）", 1.5, window.after_single)
@@ -197,9 +215,9 @@ def main() -> int:
         smoke.add(
             "相位上界随频点刷新（25MHz）",
             0.3,
-            lambda: (
-                window.freq_edit.setText("25MHz"),
-                smoke.check(
+            _seq(
+                lambda: window.freq_edit.setText("25MHz"),
+                lambda: smoke.check(
                     "25MHz（D=40）相位上界放开到 359.999°（>180° 可设）",
                     abs(window.phase_spin.maximum() - 359.999) < 1e-3,
                     f"max={window.phase_spin.maximum():.3f}°；{window.phase_limit_label.text()}",
@@ -209,9 +227,9 @@ def main() -> int:
         smoke.add(
             "设置片内源 25MHz/225°（>180°）",
             0.3,
-            lambda: (
-                window.phase_spin.setValue(225.0),
-                window.after_set_sig(),
+            _seq(
+                lambda: window.phase_spin.setValue(225.0),
+                lambda: window.after_set_sig(),
             ),
         )
         smoke.add("单次测量（25MHz/225°）", 1.5, window.after_single)
@@ -224,7 +242,11 @@ def main() -> int:
                 window.phase_label.text(),
             ),
         )
-        smoke.add("切输入源", 0.8, lambda: (window.radio_ext.setChecked(True), window.after_set_source()))
+        smoke.add(
+            "切输入源",
+            0.8,
+            _seq(lambda: window.radio_ext.setChecked(True), lambda: window.after_set_source()),
+        )
         # 外部输入无信号（服务端 `--ext-disable`）：PL 停在 busy、结果永不锁存。
         # 这里复现用户报的那条链路：切到外部源 → 测量 → 必须给出「超时 + 输入源诊断」，
         # 不能是「设备错误：PS 返回错误响应 0xFF（ERR_BUSY），请求 0x05（GET_RESULT）」。
@@ -252,13 +274,17 @@ def main() -> int:
                 window.status_label.text(),
             ),
         )
-        smoke.add("切回片内源", 0.8, lambda: (window.radio_int.setChecked(True), window.after_set_source()))
+        smoke.add(
+            "切回片内源",
+            0.8,
+            _seq(lambda: window.radio_int.setChecked(True), lambda: window.after_set_source()),
+        )
         smoke.add(
             "闸门设置（按秒：40µs）",
             0.8,
-            lambda: (
-                window.gate_spin.setValue(4e-5),
-                window.after_set_gate(),
+            _seq(
+                lambda: window.gate_spin.setValue(4e-5),
+                lambda: window.after_set_gate(),
             ),
         )
         smoke.add(
@@ -284,12 +310,12 @@ def main() -> int:
             smoke.add(
                 "扫描",
                 0.3,
-                lambda: (
+                _seq(
                     # 6MHz（D=125）的相位上界只有 184.139° → 225° 那个点会被界面跳过（2×3-1=5 行）
-                    window.scan_freqs_edit.setText("6,25"),
-                    window.scan_phases_edit.setText("0,90,225"),
-                    window.scan_settle_spin.setValue(0.05),
-                    window.after_scan(),
+                    lambda: window.scan_freqs_edit.setText("6,25"),
+                    lambda: window.scan_phases_edit.setText("0,90,225"),
+                    lambda: window.scan_settle_spin.setValue(0.05),
+                    lambda: window.after_scan(),
                 ),
             )
             smoke.add(
@@ -304,9 +330,9 @@ def main() -> int:
             smoke.add(
                 "导出 CSV",
                 0.5,
-                lambda: (
-                    G.scan_rows_to_csv(window.last_rows, str(outdir / "scan.csv")),
-                    smoke.check("CSV 可以导出（直接调用同一函数）", (outdir / "scan.csv").exists(), str(outdir / "scan.csv")),
+                _seq(
+                    lambda: scan_rows_to_csv(window.last_rows, str(outdir / "scan.csv")),
+                    lambda: smoke.check("CSV 可以导出（直接调用同一函数）", (outdir / "scan.csv").exists(), str(outdir / "scan.csv")),
                 ),
             )
         # 长闸门（2.4s @50MHz）：等结果预算必须跟着放大（2×2.4+0.25 ≈ 5.05s），
@@ -330,9 +356,9 @@ def main() -> int:
         smoke.add(
             "闸门设置（长闸门：2.4s）",
             0.8,
-            lambda: (
-                window.gate_spin.setValue(2.4),
-                window.after_set_gate(),
+            _seq(
+                lambda: window.gate_spin.setValue(2.4),
+                lambda: window.after_set_gate(),
             ),
         )
         smoke.add("单次测量（2.4s 闸门）", 1.0, start_long_gate_measure)

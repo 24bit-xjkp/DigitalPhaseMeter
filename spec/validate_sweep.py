@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import tty
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -203,7 +204,7 @@ class SerialLink:
     def ping(self) -> None:
         self.request(CMD_PING)
 
-    def identify(self) -> dict:
+    def identify(self) -> dict[str, int]:
         p = self.request(CMD_IDENTIFY)
         if len(p) != 30:
             raise ProtocolError(f"IDENTIFY 响应长度 {len(p)} != 30")
@@ -219,7 +220,7 @@ class SerialLink:
             flags=fields[7],
         )
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, int]:
         p = self.request(CMD_GET_STATUS)
         if len(p) != 20:
             raise ProtocolError(f"GET_STATUS 响应长度 {len(p)} != 20")
@@ -229,7 +230,7 @@ class SerialLink:
     def start(self) -> None:
         self.request(CMD_START)
 
-    def get_result(self) -> dict:
+    def get_result(self) -> dict[str, int]:
         p = self.request(CMD_GET_RESULT)
         if len(p) != 17:
             raise ProtocolError(f"GET_RESULT 响应长度 {len(p)} != 17")
@@ -237,7 +238,7 @@ class SerialLink:
         seq, gate, edge, phase = struct.unpack("<IIII", p[1:])
         return dict(valid=valid, seq=seq, gate_cnt=gate, edge_cnt=edge, phase_cnt=phase)
 
-    def get_meas(self) -> dict:
+    def get_meas(self) -> dict[str, int]:
         p = self.request(CMD_GET_MEAS)
         if len(p) != 24:
             raise ProtocolError(f"GET_MEAS 响应长度 {len(p)} != 24")
@@ -246,22 +247,22 @@ class SerialLink:
         return dict(seq=seq, gate_cnt=gate, edge_cnt=edge, phase_cnt=phase, freq_hz=freq_hz, phase_milli_deg=pmdeg)
 
     def set_gate(self, gate: int) -> int:
-        return struct.unpack("<I", self.request(CMD_SET_GATE, struct.pack("<I", gate)))[0]
+        return int(struct.unpack("<I", self.request(CMD_SET_GATE, struct.pack("<I", gate)))[0])
 
     def set_mode(self, mode: int) -> int:
         return self.request(CMD_SET_MODE, bytes([mode]))[0]
 
     def set_source(self, source: int) -> int:
-        return struct.unpack("<I", self.request(CMD_SET_SOURCE, bytes([source])))[0]
+        return int(struct.unpack("<I", self.request(CMD_SET_SOURCE, bytes([source])))[0])
 
-    def set_sig(self, freq_hz: int, phase_mdeg: int) -> dict:
+    def set_sig(self, freq_hz: int, phase_mdeg: int) -> dict[str, int]:
         p = self.request(CMD_SET_SIG, struct.pack("<II", freq_hz, phase_mdeg))
         if len(p) != 15:
             raise ProtocolError(f"SET_SIG 响应长度 {len(p)} != 15")
         f, ph, vco, div, field = struct.unpack("<IIIHB", p[:15])
         return dict(freq_hz=f, phase_mdeg=ph, vco_hz=vco, div=div, phase_field=field)
 
-    def get_sig(self) -> dict:
+    def get_sig(self) -> dict[str, int]:
         p = self.request(CMD_GET_SIG)
         f, ph, vco, div, field = struct.unpack("<IIIHB", p[:15])
         return dict(freq_hz=f, phase_mdeg=ph, vco_hz=vco, div=div, phase_field=field)
@@ -331,12 +332,13 @@ class ServerProcess:
 # ------------------------------------------------------------------- 扫描逻辑
 
 
-def load_golden(path: str) -> dict:
+def load_golden(path: str) -> dict[str, Any]:
     with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+        golden: dict[str, Any] = json.load(fh)
+    return golden
 
 
-def wait_idle(link: SerialLink, timeout: float = 5.0) -> dict:
+def wait_idle(link: SerialLink, timeout: float = 5.0) -> dict[str, int]:
     """轮询 STATUS 直到 busy = 0；返回最后一次状态。"""
     deadline = time.monotonic() + timeout
     st = link.status()
@@ -348,7 +350,7 @@ def wait_idle(link: SerialLink, timeout: float = 5.0) -> dict:
     return st
 
 
-def wait_source_ready(link: SerialLink, timeout: float = 5.0) -> dict:
+def wait_source_ready(link: SerialLink, timeout: float = 5.0) -> dict[str, int]:
     deadline = time.monotonic() + timeout
     st = link.status()
     while not (st["sig_status"] & SIGST_READY):
@@ -359,7 +361,7 @@ def wait_source_ready(link: SerialLink, timeout: float = 5.0) -> dict:
     return st
 
 
-def measure_once(link: SerialLink, gate: int, timeout: float = 5.0) -> dict:
+def measure_once(link: SerialLink, gate: int, timeout: float = 5.0) -> dict[str, int]:
     """一次「启动 → 等完成 → 读结果」；返回 GET_MEAS 的字段。
 
     两个后端（`ps/sim/host_main` 与 `spec/sim_server.py`）都用「AXI 事务推进模型时间」的简化，
@@ -382,7 +384,15 @@ def measure_once(link: SerialLink, gate: int, timeout: float = 5.0) -> dict:
     return link.get_meas()
 
 
-def run_point(link: SerialLink, vec: dict, gate: int, repeat: int, timeout: float, phase_controllable: bool, fixed_phase_mdeg: int) -> dict:
+def run_point(
+    link: SerialLink,
+    vec: dict[str, Any],
+    gate: int,
+    repeat: int,
+    timeout: float,
+    phase_controllable: bool,
+    fixed_phase_mdeg: int,
+) -> dict[str, Any]:
     """跑一个测量点：设源 → 确认就绪 → 重复测量 → 汇总。
 
     相位判据分两种：
@@ -466,7 +476,7 @@ def run_point(link: SerialLink, vec: dict, gate: int, repeat: int, timeout: floa
     }
 
 
-def fmt(v: dict) -> str:
+def fmt(v: dict[str, Any]) -> str:
     e = v["expected"]
     s0 = v["samples"][0]
     tag = "" if v["phase_mode"] == "controllable" else "（相位固定）"

@@ -18,7 +18,14 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["black>=26.5.1", "isort>=9.0.1", "pytest>=9.1.1", "pytest-xdist>=3.8.0"]
+dev = [
+    "black>=26.5.1",
+    "isort>=9.0.1",
+    "mypy>=2.4.1",
+    "pytest>=9.1.1",
+    "pytest-xdist>=3.8.0",
+    "types-pyserial>=3.5.0.20261206",
+]
 # ASIC / Vivado 流程作为 workspace 成员安装进同一个根 .venv（不新增第三方运行时依赖）。
 asic = ["dpm-asic-flow"]
 vivado = ["dpm-vivado-flow"]
@@ -63,6 +70,18 @@ exclude = '''
 [tool.isort]
 profile = "black"
 line_length = 140
+
+[tool.mypy]
+# 全仓库 Python 代码统一按 strict 检查；并行数由命令行 `mypy -n "$(nproc)"` 指定。
+files = ["host", "spec", "ps", "asic/flow", "vivado/flow"]
+strict = true
+explicit_package_bases = true
+mypy_path = ["host", "asic/flow", "vivado/flow", "ps/tests"]
+exclude = [
+    '^\.venv/',
+    '^build/',
+    '^out/',
+]
 
 [tool.pytest.ini_options]
 # PC 侧上位机的测试套件（`uv run pytest` 不带参数即可全量收集）。

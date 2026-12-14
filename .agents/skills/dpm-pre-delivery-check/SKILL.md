@@ -119,10 +119,11 @@ sim/run_handoff_tb.sh      # xsim：真实 MMCM 联调（SystemVerilog 激励，
   `Checks found: 0`（见 `dpm-vivado-flow` 输出的 `METHODOLOGY_*` 与 `runme.log` 计数）。
 - 改了 `vivado/flow/` 的 Python/Tcl 时，还要跑：
   `uv run pytest vivado/flow/tests -v`、`uv run black --check vivado/flow`、
-  `uv run isort --check-only vivado/flow`，并至少做一次 warm 复用 + 一次 `--force` 全量验证。
+  `uv run isort --check-only vivado/flow`、`uv run mypy -n "$(nproc)" vivado/flow`，
+  并至少做一次 warm 复用 + 一次 `--force` 全量验证。
 - 改了 `asic/flow/` 的 Python（阶段编排、PDK 派生逻辑）时，还要跑：
   `uv run pytest asic/flow/tests -v`、`uv run black --check asic/flow`、
-  `uv run isort --check-only asic/flow`；入口改动至少用 `uv run dpm-asic-flow gds`（或其它代价小的
+  `uv run isort --check-only asic/flow`、`uv run mypy -n "$(nproc)" asic/flow`；入口改动至少用 `uv run dpm-asic-flow gds`（或其它代价小的
   阶段）做一次真实调用，确认 console script、仓库根识别与 `DPM_PDK` 导出都正常。
 
 - **每个平台的每个模块只有一份产物**：FPGA 在 `build/chisel/<Name>/`、ASIC 变体在
@@ -140,21 +141,21 @@ sim/run_handoff_tb.sh      # xsim：真实 MMCM 联调（SystemVerilog 激励，
   `$fatal` 也可能返回 0）。
 - 报告里写明实际跑的目标、用例数与断言数（doctest 结尾会打印 `test cases / assertions / Status`）。
 
-### Python（`host/` 上位机、`spec/` 校验脚本）
+### Python（`host/` 上位机、`spec/` 校验脚本、`ps/` 工具与 `asic/flow`、`vivado/flow`）
 
 环境由 **uv** 管理（`uv.lock` + `.venv`），不要手工 `pip install`；测试是 **pytest** 原生写法：
 
 ```bash
 uv run pytest -q                       # 全量（testpaths = host/tests，仓库根或 host/ 下都能跑）
-uv run black --check host/ spec/ ps/ asic/flow   # 全部 Python 脚本（行宽 140 来自 pyproject 的 [tool.black]）
-uv run isort --check-only host/ spec/ ps/ asic/flow  # 导入顺序（profile/行宽来自 pyproject 的 [tool.isort]）
+uv run mypy -n "$(nproc)"              # 全仓库 Python strict 类型检查（files/mypy_path 见 pyproject [tool.mypy]）
+uv run black --check host/ spec/ ps/ asic/flow vivado/flow   # 全部 Python 脚本（行宽 140 来自 pyproject 的 [tool.black]）
+uv run isort --check-only host/ spec/ ps/ asic/flow vivado/flow  # 导入顺序（profile/行宽来自 pyproject 的 [tool.isort]）
 uv run python spec/selftest_spec.py    # 文档 ↔ 头文件 ↔ 金标准的一致性自检
 uv run python host/tools/gui_smoke.py  # 改了 GUI 时跑：连接/测量/扫描 + 截图（QT_QPA_PLATFORM=offscreen 可无头）
 ```
 
-- 格式化的范围是**整个 Python 脚本树**（`host/`、`spec/`、`ps/tests`、`ps/tools`、`asic/flow/dpm_asic_flow`、`asic/flow/tests`），不是只格式化改动
-  的文件：`pyproject.toml` 里已配好 `[tool.black] line-length = 140` 与 `[tool.isort] profile = "black"`，
-  两条命令不必带额外参数。这棵树应始终保持干净；提交前尽量把纯格式化改动与功能改动分开。
+- 格式化的范围是**整个 Python 脚本树**（`host/`、`spec/`、`ps/tests`、`ps/tools`、`asic/flow/dpm_asic_flow`、`asic/flow/tests`、`vivado/flow/dpm_vivado_flow`、`vivado/flow/tests`），不是只格式化改动的文件：`pyproject.toml` 里已配好 `[tool.black] line-length = 140` 与 `[tool.isort] profile = "black"`，两条命令不必带额外参数。这棵树应始终保持干净；提交前尽量把纯格式化改动与功能改动分开。
+- 静态类型检查标准是 **mypy strict 0 error**：配置在 `pyproject.toml` 的 `[tool.mypy]`（`strict = true`、`explicit_package_bases = true`，`mypy_path` 显式映射 `host`、`asic/flow`、`vivado/flow`、`ps/tests` 四个包根，`files` 覆盖全部 Python 树），并行数由命令行 `-n "$(nproc)"` 指定，缓存目录 `.mypy_cache/` 已忽略。三个本地包（`dpm_host`、`dpm_asic_flow`、`dpm_vivado_flow`）带 `py.typed`，无存根依赖的第三方包（当前为 `pyserial`）通过根 `pyproject.toml` dev 组的存根包（`types-pyserial`）声明，`PySide6` / `klayout` 自带 `py.typed`；新增依赖时按同样方式保证类型可解析，不要手工 `pip install`。跨包根的测试模块不要重名（mypy 按 `mypy_path` 计算模块名，重名会报 Duplicate module）。确属工具误报才用精确 `# type: ignore[code]` 并写中文原因，不要整体放宽检查。
 - **C 源码不做整体格式化**：`ps/**/*.c|h` 的风格与仓库根 `.clang-format` 并不完全一致，整体重排会
   淹没功能改动；只要求新增/改动处与周围风格一致，且交叉编译在 `-Wall -Wextra -Werror` 下零警告。
 

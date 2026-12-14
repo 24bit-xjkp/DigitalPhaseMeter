@@ -153,7 +153,8 @@ def _collapse_gpio_pin_ports(text: str) -> str:
                 continue
             rect_match = re.match(r"^\s*RECT\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*;", entry)
             if rect_match and layer == "met3":
-                rects.append(tuple(float(value) for value in rect_match.groups()))
+                x1, y1, x2, y2 = rect_match.groups()
+                rects.append((float(x1), float(y1), float(x2), float(y2)))
         if not rects:
             out.extend(block)
             continue

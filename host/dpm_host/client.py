@@ -24,7 +24,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence, TypeVar
 
 from . import mathx as M
 from . import protocol as P
@@ -67,6 +67,9 @@ __all__ = [
 #: 命令往返与结果锁存延迟。
 GATE_TIMEOUT_FACTOR = 2.0
 GATE_TIMEOUT_SLACK_S = 0.25
+
+#: `_call_callback` 的泛型参数：回调参数类型与传入参数类型一致时才允许调用。
+_T = TypeVar("_T")
 
 
 def gate_wait_budget_seconds(gate_target: int | None, slow_hz: int) -> float:
@@ -121,7 +124,9 @@ class SerialTransport(Transport):
         )
 
     def write(self, data: bytes) -> int:
-        return int(self._ser.write(data))
+        written = self._ser.write(data)
+        assert written is not None  # pyserial 3.5 的 write 实际始终返回写入字节数
+        return int(written)
 
     def read(self, size: int = 1, timeout: float | None = None) -> bytes:
         if timeout is not None:
@@ -288,7 +293,7 @@ class DpmClient:
                 break
             if not chunk:
                 continue
-            events: list[object] = []
+            events: list[P.ParseEvent] = []
             try:
                 events = list(self._parser.feed(chunk))
             except Exception as exc:  # pragma: no cover - 解析器不应抛异常
@@ -342,9 +347,9 @@ class DpmClient:
             self._pending.append(frame)
             self._cond.notify_all()
 
-    def _call_callback(self, callback: Callable[[object], None], arg: object) -> None:
+    def _call_callback(self, callback: Callable[[_T], None], arg: _T) -> None:
         try:
-            callback(arg)  # type: ignore[arg-type]
+            callback(arg)
         except Exception as exc:  # pragma: no cover - 回调异常不能拖垮读线程
             self._log(f"回调异常：{exc!r}")
 
@@ -701,7 +706,7 @@ class DpmClient:
         （早期 C 侧固件的行为，见 `docs/ps-protocol.md` §3.0）。两种都要当「继续轮询」，
         不能当致命错误：切到没有信号的外部输入源时必现，把它当错误会让测量程序直接中止。
         """
-        frame = self.request(Cmd.GET_RESULT, accept_busy=True)  # type: ignore[arg-type]
+        frame = self.request(Cmd.GET_RESULT, accept_busy=True)
         if frame.is_error:
             return None
         result = P.decode_result(frame.payload)
@@ -919,10 +924,10 @@ class DpmClient:
         settle: float = 0.0,
         timeout: float = 2.0,
         result_timeout: float = 2.0,
-        on_row: Callable[[dict], None] | None = None,
+        on_row: Callable[[dict[str, Any]], None] | None = None,
         log: Callable[[str], None] | None = None,
         max_error_milli_hz: int | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """多频点 × 多相位扫描，返回每行的原始数据（CLI 的 `scan` 子命令使用）。
 
         每个 (频点, 相位) 组合：等空闲 → `SET_SIG` → 等 `sourceReady` → `START` → 等结果 →
@@ -934,7 +939,7 @@ class DpmClient:
         与等结果都会按闸门时间自动放大（见 :meth:`gate_wait_budget`），不会误报超时。
         """
         emit = log or (lambda _msg: None)
-        rows: list[dict] = []
+        rows: list[dict[str, Any]] = []
         if gate_target is not None:
             emit(f"设置闸门目标 = {gate_target}")
             self.set_gate(gate_target)
@@ -1027,7 +1032,7 @@ SCAN_CSV_FIELDS: tuple[str, ...] = (
 )
 
 
-def scan_rows_to_csv(rows: Iterable[dict], path: str, fields: Sequence[str] = SCAN_CSV_FIELDS) -> None:
+def scan_rows_to_csv(rows: Iterable[dict[str, Any]], path: str, fields: Sequence[str] = SCAN_CSV_FIELDS) -> None:
     """把扫描结果写成 CSV（`phaseCycles` 保留 6 位小数，`err_deg` 保留 4 位）。"""
     with open(path, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(fields), extrasaction="ignore")

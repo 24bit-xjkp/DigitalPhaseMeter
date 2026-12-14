@@ -252,6 +252,7 @@ class SimFpga:
                     span = gate_cnt / self.slow_hz if self.slow_hz > 0 else 0.0
                     self._meas_deadline = (self._meas_started_at if self._meas_started_at is not None else t) + span + self.meas_latency_s
             if self._meas_deadline is not None and t >= self._meas_deadline:
+                assert self._meas_counts is not None  # 有截止时间时计数必已算出（见上一步赋值）
                 gate_cnt, edge_cnt, phase_cnt = self._meas_counts
                 self._commit_result(gate_cnt, edge_cnt, phase_cnt)
                 self._meas_deadline = None

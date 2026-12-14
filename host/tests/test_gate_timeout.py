@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+from typing import NoReturn, cast
 
 import pytest
 from dpm_host import cli
@@ -91,7 +92,7 @@ def test_effective_timeout_without_gate_target() -> None:
     assert client.effective_timeout() == pytest.approx(0.5)
 
 
-def test_get_status_caches_gate_target(monkeypatch) -> None:
+def test_get_status_caches_gate_target(monkeypatch: pytest.MonkeyPatch) -> None:
     """`GET_STATUS` 顺带把 `gateTarget` 记进缓存（之后所有请求的预算按它算）。"""
     client = DpmClient(timeout=0.5)
     st = P.Status(status=0, sig_status=0, gate_target=LONG_GATE, lost_count=0, seq=0)
@@ -103,7 +104,7 @@ def test_get_status_caches_gate_target(monkeypatch) -> None:
     assert client.gate_wait_budget() == pytest.approx(5.05)
 
 
-def test_get_status_keeps_cache_when_device_reports_zero(monkeypatch) -> None:
+def test_get_status_keeps_cache_when_device_reports_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     """设备报 `gateTarget = 0`（未配置闸门）时不覆盖已有缓存，也不按 0 算预算。"""
     client = DpmClient(timeout=0.5)
     client.gate_target = LONG_GATE
@@ -115,7 +116,7 @@ def test_get_status_keeps_cache_when_device_reports_zero(monkeypatch) -> None:
     assert client.gate_target == LONG_GATE
 
 
-def test_set_gate_caches_effective_value(monkeypatch) -> None:
+def test_set_gate_caches_effective_value(monkeypatch: pytest.MonkeyPatch) -> None:
     """`SET_GATE` 用**回显的生效值**更新缓存（对端可能钳位），之后的等待预算按它算。"""
     client = DpmClient(timeout=0.5)
     frame = P.Frame(int(P.Cmd.SET_GATE.response), P.encode_set_gate(LONG_GATE))
@@ -126,10 +127,10 @@ def test_set_gate_caches_effective_value(monkeypatch) -> None:
     assert client.gate_wait_budget() == pytest.approx(5.05)
 
 
-def test_ensure_gate_target_does_not_ask_again(monkeypatch) -> None:
+def test_ensure_gate_target_does_not_ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
     """闸门目标已知时不再多发 `GET_STATUS`（`monitor`/连续测量每个样本都会进 `wait_*`）。"""
 
-    def boom(*_a, **_k):  # pragma: no cover - 调用了就是失败
+    def boom(*_a: object, **_k: object) -> NoReturn:  # pragma: no cover - 调用了就是失败
         raise AssertionError("目标已知时不该再发请求")
 
     client = DpmClient(timeout=0.5)
@@ -138,11 +139,11 @@ def test_ensure_gate_target_does_not_ask_again(monkeypatch) -> None:
     client._ensure_gate_target()  # 已知 → 直接返回
 
 
-def test_refresh_gate_target_survives_failure(monkeypatch) -> None:
+def test_refresh_gate_target_survives_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """`GET_STATUS` 失败时沿用缓存、不抛异常（等待预算退回调用方给的基线）。"""
     client = DpmClient(timeout=0.5)
 
-    def boom(*_a, **_k):
+    def boom(*_a: object, **_k: object) -> NoReturn:
         raise P.DpmTimeoutError(P.Cmd.GET_STATUS, 0.1)
 
     monkeypatch.setattr(client, "request", boom)
@@ -188,20 +189,20 @@ class _FakeClient:
         return gate_wait_budget_seconds(self.effective, self.slow_hz)
 
 
-def test_cli_gate_prints_wait_budget(capsys) -> None:
+def test_cli_gate_prints_wait_budget(capsys: pytest.CaptureFixture[str]) -> None:
     """`gate` 子命令把「生效闸门 + 等结果等待预算」一起打出来（长闸门下用户才知道要等多久）。"""
     args = argparse.Namespace(target=LONG_GATE, json=False)
-    assert cli.cmd_gate(args, _FakeClient(LONG_GATE)) == cli.EXIT_OK
+    assert cli.cmd_gate(args, cast(DpmClient, _FakeClient(LONG_GATE))) == cli.EXIT_OK
     out = capsys.readouterr().out
     assert f"gateTarget = {LONG_GATE}" in out
     assert "等待预算 = 5.05 s" in out
     assert "长闸门不会误报超时" in out
 
 
-def test_cli_gate_json_reports_budget(capsys) -> None:
+def test_cli_gate_json_reports_budget(capsys: pytest.CaptureFixture[str]) -> None:
     """`--json` 输出里也带上预算，脚本消费时不必自己重算。"""
     args = argparse.Namespace(target=LONG_GATE, json=True)
-    assert cli.cmd_gate(args, _FakeClient(LONG_GATE)) == cli.EXIT_OK
+    assert cli.cmd_gate(args, cast(DpmClient, _FakeClient(LONG_GATE))) == cli.EXIT_OK
     payload = capsys.readouterr().out
     assert '"gateTarget": 120000000' in payload
     assert '"waitBudgetSeconds": 5.05' in payload

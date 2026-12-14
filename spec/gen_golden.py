@@ -38,6 +38,7 @@ import json
 import math
 import os
 from fractions import Fraction
+from typing import Any
 
 # ---------------------------------------------------------------- 冻结参数
 
@@ -260,7 +261,7 @@ def round_half_up(value: Fraction) -> int:
     return q
 
 
-def build_vector(freq_hz: int, vco_hz: int, mult: int, div: int, phase_mdeg: int) -> dict:
+def build_vector(freq_hz: int, vco_hz: int, mult: int, div: int, phase_mdeg: int) -> dict[str, Any]:
     f_actual = vco_hz / div
     assert abs(f_actual - freq_hz) < 1.0, f"频点 {freq_hz} 与实际 {f_actual} 不符"
     assert div <= 255, f"D={div} 超出分频字段范围"
@@ -336,9 +337,9 @@ def build_vector(freq_hz: int, vco_hz: int, mult: int, div: int, phase_mdeg: int
     }
 
 
-def build_vectors() -> dict:
-    vectors = []
-    freq_points = []
+def build_vectors() -> dict[str, Any]:
+    vectors: list[dict[str, Any]] = []
+    freq_points: list[dict[str, Any]] = []
     for freq_hz, (vco_hz, mult, div) in FREQ_POINTS_HZ.items():
         solved = solve_sig(freq_hz)
         assert solved == (vco_hz, mult, div), (

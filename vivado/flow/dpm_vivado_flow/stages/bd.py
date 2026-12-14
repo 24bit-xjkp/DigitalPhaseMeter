@@ -60,7 +60,7 @@ def bd_stage(
     *,
     force: bool,
     dry_run: bool,
-) -> dict[str, object]:
+) -> dict[str, str]:
     current = bd_hashes(paths, args, vivado)
     stamp = load_json(paths.bd_stamp_file)
     project_exists = paths.proj_file.is_file()
@@ -86,7 +86,7 @@ def bd_stage(
             print(f"BD_REFRESH: changed_ips={changed} upgrade_ips={upgrade_ips}")
             if dry_run:
                 return current
-            plan = {
+            plan: dict[str, object] = {
                 "stage": "refresh_bd",
                 "project": str(paths.proj_file),
                 "part": PART,

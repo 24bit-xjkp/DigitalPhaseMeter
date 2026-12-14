@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from dpm_host import protocol as P
 
@@ -159,7 +161,7 @@ def test_byte_by_byte() -> None:
     """逐字节喂入：收全之前不出帧，收全后恰好出 1 帧且缓冲区清空。"""
     data = P.encode_frame(P.Cmd.IDENTIFY.response, P.encode_identify(_identify()))
     parser = P.FrameParser()
-    frames = []
+    frames: list[P.Frame] = []
     for i in range(len(data)):
         events = parser.feed(data[i : i + 1])
         frames.extend(ev for ev in events if isinstance(ev, P.Frame))
@@ -290,7 +292,7 @@ def test_stream_round_trip() -> None:
         pytest.param(lambda: P.check_response_payload(P.Cmd.GET_STATUS, b"\x00" * 4), id="GET_STATUS-响应-4-字节"),
     ],
 )
-def test_length_validation(decode) -> None:
+def test_length_validation(decode: Callable[[], object]) -> None:
     """字长不符一律抛 `PayloadError`（原用例的 5 个断言各占一个参数）。"""
     with pytest.raises(P.PayloadError):
         decode()
@@ -303,7 +305,7 @@ def test_length_validation(decode) -> None:
         pytest.param(lambda: P.encode_stream(0, 2**16), id="STREAM-period-2^16"),
     ],
 )
-def test_u32_range_check(encode) -> None:
+def test_u32_range_check(encode: Callable[[], object]) -> None:
     """参数超出字段位宽（u32 / u16）必须拒绝。"""
     with pytest.raises(P.PayloadError):
         encode()

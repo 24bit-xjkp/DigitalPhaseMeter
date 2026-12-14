@@ -15,7 +15,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from fractions import Fraction
+from typing import Any
 
 import pytest
 from dpm_host import sig as S
@@ -47,7 +49,7 @@ STATIC = S.DrpSemantics(phase_controllable=False, phase_static_milli_deg=90_000,
 
 
 @pytest.fixture(autouse=True)
-def _isolate_semantics_cache():
+def _isolate_semantics_cache() -> Iterator[None]:
     """每个用例前后都清空语义缓存（原来是 `SemanticsTests.tearDown` 的职责）。"""
     S.reset_semantics_cache()
     yield
@@ -115,7 +117,7 @@ def test_exact_solution_error_is_zero(freq_hz: int) -> None:
 # ------------------------------------------------- 与金标准向量的一致性（方案 A 相位字段）
 
 
-def _load_golden_vectors() -> list[dict]:
+def _load_golden_vectors() -> list[dict[str, Any]]:
     """读 `spec/golden/vectors.json`；文件缺失时返回空表（对应用例自动跳过）。"""
     if not os.path.exists(GOLDEN_PATH):
         return []
@@ -129,7 +131,7 @@ _GOLDEN_IDS = [f"{vec['freq_hz']}Hz-{vec['phase_requested_mdeg']}mdeg" for vec i
 
 @pytest.mark.skipif(not GOLDEN_VECTORS, reason="spec/golden/vectors.json 不存在")
 @pytest.mark.parametrize("vec", GOLDEN_VECTORS, ids=_GOLDEN_IDS)
-def test_solver_matches_golden_phase_fields(vec: dict) -> None:
+def test_solver_matches_golden_phase_fields(vec: dict[str, Any]) -> None:
     """方案 A 的工作点/相位码/DELAY_TIME/PHASE_MUX 与金标准向量逐位一致。"""
     sol = S.solve_sig(vec["freq_hz"], vec["phase_requested_mdeg"])
     words = S.drp_words(sol)
@@ -437,7 +439,7 @@ _LEGACY_UNIT_JSONS = [
 
 
 @pytest.mark.parametrize("data", _LEGACY_UNIT_JSONS, ids=["deg_milli", "ps_per_lsb", "degrees"])
-def test_legacy_phase_unit_keys_are_ignored(data: dict) -> None:
+def test_legacy_phase_unit_keys_are_ignored(data: dict[str, Any]) -> None:
     """旧单位键（原来按 deg_milli → ps_per_lsb → degrees 排队）不再影响任何结论。"""
     sem = S.parse_semantics_json(dict(data), "x.json")
     assert sem.phase_controllable is True

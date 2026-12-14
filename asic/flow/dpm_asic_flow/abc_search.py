@@ -37,7 +37,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from .paths import RepoPaths, find_repo_root
 
@@ -568,6 +568,12 @@ def run_annealing(
     if not evaluated:
         raise SystemExit("所有种子脚本都失败了，检查 ABC 脚本/环境。")
 
+    def score_of(result: EvalResult) -> float:
+        score = result.score
+        if score is None:
+            raise SystemExit(f"内部错误：评估结果（{result.label}）缺少 score")
+        return score
+
     current = max(evaluated, key=lambda item: item.score if item.score is not None else -math.inf)
     best = current
     current_candidate = current.candidate
@@ -595,12 +601,16 @@ def run_annealing(
         if not result.ok:
             continue
 
-        if result.score < best.score:
+        result_score = score_of(result)
+        best_score = score_of(best)
+        current_score = score_of(current)
+
+        if result_score < best_score:
             worse_count += 1
         else:
             worse_count = 0
 
-        delta = result.score - current.score
+        delta = result_score - current_score
         accept = delta >= 0.0
         if not accept and current_temp > 0.0:
             accept = rng.random() < math.exp(delta / current_temp)
@@ -608,7 +618,7 @@ def run_annealing(
             current = result
             current_candidate = neighbor
 
-        if result.score > best.score:
+        if result_score > best_score:
             best = result
             best_candidate = neighbor
             print(
@@ -667,7 +677,7 @@ def design_fingerprint(paths: RepoPaths) -> str:
     return digest.hexdigest()
 
 
-def search_hyperparameters(config: SearchConfig) -> dict:
+def search_hyperparameters(config: SearchConfig) -> dict[str, object]:
     """返回写入缓存、并用于判断是否需要重搜的超参数快照。"""
 
     candidate_scripts = []
@@ -697,7 +707,7 @@ def _env_float(name: str, default: float) -> float:
     return float(text) if text else default
 
 
-def search_context(paths: RepoPaths, config: SearchConfig) -> dict:
+def search_context(paths: RepoPaths, config: SearchConfig) -> dict[str, object]:
     """影响候选评估、但不属于搜索算法本身的上下文。"""
 
     return {
@@ -714,11 +724,11 @@ def search_context(paths: RepoPaths, config: SearchConfig) -> dict:
 class CacheCheck:
     hit: bool
     reason: str
-    metadata: dict | None = None
+    metadata: dict[str, Any] | None = None
     changed: list[str] | None = None
 
 
-def _cache_identity(paths: RepoPaths, config: SearchConfig) -> tuple[dict, dict]:
+def _cache_identity(paths: RepoPaths, config: SearchConfig) -> tuple[dict[str, object], dict[str, object]]:
     return search_hyperparameters(config), search_context(paths, config)
 
 
@@ -757,7 +767,7 @@ def check_search_cache(paths: RepoPaths, run_dir: Path, config: SearchConfig) ->
     return CacheCheck(True, "超参数与评估上下文一致", metadata=metadata)
 
 
-def format_search_hyperparameters(metadata: dict) -> str:
+def format_search_hyperparameters(metadata: dict[str, Any]) -> str:
     hp = metadata.get("hyperparameters") or {}
     keys = (
         "metric",
@@ -780,7 +790,7 @@ def format_search_hyperparameters(metadata: dict) -> str:
     return ", ".join(parts)
 
 
-def report_search_cache_hit(run_dir: Path, metadata: dict, *, force_hint: str = "--force-abc-search") -> None:
+def report_search_cache_hit(run_dir: Path, metadata: dict[str, Any], *, force_hint: str = "--force-abc-search") -> None:
     best = metadata.get("best") or {}
     baseline = metadata.get("baseline") or {}
     print("==> ABC 脚本搜索：命中缓存，跳过搜索", flush=True)
@@ -799,7 +809,7 @@ def report_search_cache_hit(run_dir: Path, metadata: dict, *, force_hint: str = 
     print(f"    缓存    ：{metadata.get('reason', '超参数与评估上下文一致')}；强制重搜请加 {force_hint}", flush=True)
 
 
-def run_search(paths: RepoPaths, run_dir: Path, config: SearchConfig, *, verbose: bool = True) -> dict:
+def run_search(paths: RepoPaths, run_dir: Path, config: SearchConfig, *, verbose: bool = True) -> dict[str, Any]:
     """执行一次真实搜索，写出 best.abc / cache.json / summary.json。"""
 
     config.validate()
@@ -907,7 +917,7 @@ def ensure_search_result(
     force: bool = False,
     verbose: bool = True,
     force_hint: str = "--force-abc-search",
-) -> dict:
+) -> dict[str, Any]:
     """缓存命中则跳过并报告；否则（或强制时）重新搜索并写缓存。"""
 
     run_dir = run_dir.expanduser().resolve()

@@ -46,7 +46,7 @@ import json
 import math
 import os
 from dataclasses import asdict, dataclass, field
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 # ------------------------------------------------------------------ 冻结默认值
 
@@ -138,7 +138,7 @@ class Vector:
     phase_expected_mdeg: int = 0  # 量化到 DSP 网格后的期望相位（毫度）
     phase_quant_error_mdeg: int = 0  # 请求相位与量化期望之差（毫度）
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
 
@@ -248,7 +248,7 @@ def generate_vectors(
     target_gate: int = TARGET_GATE,
     f_slow: float = F_SLOW_HZ,
     f_dsp: float = F_DSP_HZ,
-) -> list[dict]:
+) -> list[dict[str, object]]:
     """生成金标准向量：`freqs × phases` 的笛卡尔积。
 
     参数：
@@ -263,7 +263,7 @@ def generate_vectors(
       f_meas_milli_hz, phase_meas_milli_deg, phase_cycles
     另附容限、量化步长与量化后期望相位等补充键，便于下游写判据。
     """
-    vectors: list[dict] = []
+    vectors: list[dict[str, object]] = []
     for f_sig in freqs:
         for phase_deg in phases:
             if not (0.0 <= float(phase_deg) < 360.0):
@@ -304,7 +304,7 @@ def build_document(
     target_gate: int = TARGET_GATE,
     f_slow: float = F_SLOW_HZ,
     f_dsp: float = F_DSP_HZ,
-) -> dict:
+) -> dict[str, Any]:
     """生成完整的金标准 JSON 文档（含模型说明与时钟参数）。"""
     freqs = list(DEFAULT_FREQS_HZ if freqs is None else freqs)
     phases = list(DEFAULT_PHASES_DEG if phases is None else phases)
@@ -338,7 +338,7 @@ def selftest() -> int:
     """内置自检：把本模型与手算值、skill 里的语义对照。"""
     failures = 0
 
-    def check(name: str, actual, expected) -> None:
+    def check(name: str, actual: object, expected: object) -> None:
         nonlocal failures
         if actual != expected:
             failures += 1

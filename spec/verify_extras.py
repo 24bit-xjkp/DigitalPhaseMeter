@@ -23,22 +23,41 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
+from types import ModuleType
+from typing import Protocol
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
-def load_mod(path: str, name: str):
+def load_mod(path: str, name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None, f"无法为 {path} 创建模块规格"
+    assert spec.loader is not None, f"{path} 缺少模块加载器"
     mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
     spec.loader.exec_module(mod)
     return mod
 
 
 vs = load_mod(os.path.join(HERE, "validate_sweep.py"), "validate_sweep")
 
-RESULTS: list[dict] = []
+RESULTS: list[dict[str, object]] = []
+
+
+class _Link(Protocol):
+    """本脚本用到的 validate_sweep.SerialLink 接口（该模块运行时动态加载）。"""
+
+    def set_source(self, source: int) -> int: ...
+    def status(self) -> dict[str, int]: ...
+    def set_sig(self, freq_hz: int, phase_mdeg: int) -> dict[str, int]: ...
+    def set_mode(self, mode: int) -> int: ...
+    def set_gate(self, gate: int) -> int: ...
+    def start(self) -> None: ...
+    def get_meas(self) -> dict[str, int]: ...
+    def clear(self) -> None: ...
+    def request(self, cmd: int, payload: bytes = b"", timeout: float | None = None) -> bytes: ...
+    def ping(self) -> None: ...
 
 
 def record(name: str, ok: bool, detail: str) -> None:
@@ -46,7 +65,7 @@ def record(name: str, ok: bool, detail: str) -> None:
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 
 
-def _recover_source(link) -> bool:
+def _recover_source(link: _Link) -> bool:
     """从「外部输入无信号 → 测量挂在等参考沿」恢复到可用状态。
 
     真实 PL 的恢复路径只有一条：**把输入源切回片内源**，让被测信号重新有边沿，
@@ -95,7 +114,7 @@ def _recover_source(link) -> bool:
         return False
 
 
-def case_gate_independence(link) -> None:
+def case_gate_independence(link: _Link) -> None:
     print("[1] 闸门独立性（phaseCnt/edgeCnt 与闸门时间无关）")
     link.set_sig(25_000_000, 90_000)
     link.set_source(1)
@@ -112,7 +131,7 @@ def case_gate_independence(link) -> None:
     record("闸门独立性", cyc[0] == cyc[1] and cyc[0] > 0, f"2000 与 20000 闸门下 phaseCnt/edgeCnt 都是 {cyc[0]}")
 
 
-def case_modes(link) -> None:
+def case_modes(link: _Link) -> None:
     print("[2] 单次 / 连续模式")
     link.set_sig(25_000_000, 90_000)
     link.set_source(1)
@@ -136,7 +155,7 @@ def case_modes(link) -> None:
     link.set_mode(0)
 
 
-def case_errors(link) -> None:
+def case_errors(link: _Link) -> None:
     print("[3] 错误路径")
     # 相位上界 = 9 位相位码（按 D 逐点，见 docs/ps-protocol.md §6.2）：
     # 25MHz（D=40）能表示整个 0~360°，而 8MHz（D=125）在 184.139° 以上越界
@@ -178,7 +197,7 @@ def case_errors(link) -> None:
         record("SET_GATE 字长不符 → ERR_PARAM", True, "2 字节参数被拒")
 
 
-def case_external_no_signal(link) -> None:
+def case_external_no_signal(link: _Link) -> bool:
     """外部输入源没有信号时的容错路径。
 
     允许两种**都算正确**的固件行为（真实 PL 是第一种，固件为免死等可能选第二种）：
@@ -230,7 +249,7 @@ def case_external_no_signal(link) -> None:
     return _recover_source(link)
 
 
-def case_phase_fixed(link) -> None:
+def case_phase_fixed(link: _Link) -> None:
     print("[5] 相位不可控行为（当前 bitstream 实测恒 90°）")
     link.set_sig(25_000_000, 90_000)
     link.set_source(1)
@@ -262,7 +281,14 @@ def main() -> int:
         srv.wait_ready()
         link = srv.link
         link.ping()
-        for fn in (case_gate_independence, case_modes, case_errors, case_external_no_signal, case_phase_fixed):
+        cases: tuple[Callable[[_Link], bool | None], ...] = (
+            case_gate_independence,
+            case_modes,
+            case_errors,
+            case_external_no_signal,
+            case_phase_fixed,
+        )
+        for fn in cases:
             try:
                 ok = fn(link)
             except Exception as exc:  # noqa: BLE001

@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterator
+from typing import cast
 
 import pytest
 from dpm_host import gui as G
 from dpm_host import mathx as M
 from dpm_host import protocol as P
 from dpm_host import sig as S
+from dpm_host.client import DpmClient
 
 SLOW_HZ = 50_000_000
 
@@ -148,7 +151,7 @@ def test_freq_phase_limit_no_solution_for_non_positive_freq() -> None:
 
 
 @pytest.fixture(scope="module")
-def window():
+def window() -> Iterator[G.DpmGuiApp]:
     """离屏 `DpmGuiApp`（不连接串口）：Qt 平台插件不可用时跳过控件用例。"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     qt = pytest.importorskip("PySide6.QtWidgets")
@@ -162,7 +165,7 @@ def window():
     app.processEvents()
 
 
-def test_window_phase_limit_follows_frequency(window) -> None:
+def test_window_phase_limit_follows_frequency(window: G.DpmGuiApp) -> None:
     """频率输入框每次变化都刷新相位上界（默认 25MHz 放开，8MHz 收窄）。"""
     window.freq_edit.setText("25MHz")
     assert window.phase_spin.maximum() == pytest.approx(G.PHASE_MAX_DEG)
@@ -176,7 +179,7 @@ def test_window_phase_limit_follows_frequency(window) -> None:
     assert window.phase_spin.maximum() == pytest.approx(230.174, abs=1e-3)
 
 
-def test_window_phase_above_180_can_be_set(window) -> None:
+def test_window_phase_above_180_can_be_set(window: G.DpmGuiApp) -> None:
     """25MHz 下 225° 可以输入（不再被 179.999° 卡住）；换到 8MHz 时按上界夹住并记日志。"""
     window.freq_edit.setText("25MHz")
     window.phase_spin.setValue(225.0)
@@ -188,7 +191,7 @@ def test_window_phase_above_180_can_be_set(window) -> None:
     assert "收窄" in window.log_view.toPlainText()[logged:]
 
 
-def test_window_phase_limit_unknown_frequency_text(window) -> None:
+def test_window_phase_limit_unknown_frequency_text(window: G.DpmGuiApp) -> None:
     """频率文本写了一半（`25MH`）时不动上界，只更新提示，避免输入过程中上界乱跳。"""
     window.freq_edit.setText("25MHz")
     before = window.phase_spin.maximum()
@@ -198,14 +201,14 @@ def test_window_phase_limit_unknown_frequency_text(window) -> None:
     window.freq_edit.setText("25MHz")  # 还原，避免影响后续用例
 
 
-def test_window_phase_limit_no_solution(window) -> None:
+def test_window_phase_limit_no_solution(window: G.DpmGuiApp) -> None:
     """非正频率在 MMCM 约束内无解：提示出来，而不是显示一个假上界。"""
     window.freq_edit.setText("0")
     assert "无解" in window.phase_limit_label.text()
     window.freq_edit.setText("25MHz")
 
 
-def test_window_gate_is_seconds(window) -> None:
+def test_window_gate_is_seconds(window: G.DpmGuiApp) -> None:
     """闸门输入框是秒（后缀 s），并实时显示等价周期数与等结果的等待预算。"""
     window.gate_spin.setValue(4e-5)
     assert window.gate_spin.suffix().strip() == "s"
@@ -223,14 +226,14 @@ def test_window_gate_is_seconds(window) -> None:
     assert "10.25 s" in window.gate_hint.text()
 
 
-def test_window_gate_echo_from_status(window) -> None:
+def test_window_gate_echo_from_status(window: G.DpmGuiApp) -> None:
     """`STATUS.gateTarget`（周期数）回显到秒输入框：20000 周期 → 400µs。"""
     window._show_status(P.Status(status=0, sig_status=0, gate_target=20_000, lost_count=0, seq=0))
     assert window.gate_spin.value() == pytest.approx(400e-6)
     assert "20000 低速周期" in window.gate_hint.text()
 
 
-def test_window_gate_download_converts_to_cycles(window) -> None:
+def test_window_gate_download_converts_to_cycles(window: G.DpmGuiApp) -> None:
     """「设置闸门」下发的是换算后的低速周期数（工作线程里调用 `client.set_gate`）。"""
 
     class _FakeClient:
@@ -244,11 +247,11 @@ def test_window_gate_download_converts_to_cycles(window) -> None:
             self.gates.append(int(value))
             return int(value)
 
-        def get_status(self):  # 状态回读失败不影响本用例的断言
+        def get_status(self) -> P.Status:  # 状态回读失败不影响本用例的断言
             raise RuntimeError("测试桩不提供状态")
 
     fake = _FakeClient()
-    window.client = fake
+    window.client = cast(DpmClient, fake)
     try:
         window.gate_spin.setValue(4e-5)  # 40µs
         window.after_set_gate()
@@ -260,7 +263,7 @@ def test_window_gate_download_converts_to_cycles(window) -> None:
         window.client = None
 
 
-def test_window_stop_button_calls_client_stop(window) -> None:
+def test_window_stop_button_calls_client_stop(window: G.DpmGuiApp) -> None:
     """STOP 按钮：调用 `client.stop()`，并立即关掉本地连续测量开关。"""
 
     class _FakeClient:
@@ -274,12 +277,12 @@ def test_window_stop_button_calls_client_stop(window) -> None:
         def stop(self) -> None:
             self.stops += 1
 
-        def get_status(self):
+        def get_status(self) -> P.Status:
             self.status_reads += 1
             return P.Status(status=0, sig_status=0, gate_target=0, lost_count=0, seq=0)
 
     fake = _FakeClient()
-    window.client = fake
+    window.client = cast(DpmClient, fake)
     window._continuous = True
     try:
         window.after_stop()

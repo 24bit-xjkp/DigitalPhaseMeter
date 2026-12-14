@@ -23,6 +23,7 @@ import os
 import random
 import re
 import sys
+from types import ModuleType
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -43,10 +44,11 @@ def check(cond: bool, msg: str) -> None:
         print(f"  FAIL {msg}")
 
 
-def load_module(path: str, name: str):
+def load_module(path: str, name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None, f"无法为 {path} 创建模块规格"
+    assert spec.loader is not None, f"{path} 缺少模块加载器"
     mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
     spec.loader.exec_module(mod)
     return mod
 

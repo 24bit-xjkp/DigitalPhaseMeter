@@ -632,7 +632,7 @@ def solve_sig(
             semantics_source=sem.source,
         )
 
-    best: tuple[tuple, int, int, int, int] | None = None  # (排序键, vco, mult, div, divclk)
+    best: tuple[tuple[Fraction, Fraction, int, int, int], int, int, int, int] | None = None  # (排序键, vco, mult, div, divclk)
     for mult in range(MULT_MIN, MULT_MAX + 1):
         vco = slow_hz * mult // DIVCLK_DEFAULT
         if not (VCO_MIN_HZ <= vco <= VCO_MAX_HZ):

@@ -65,7 +65,7 @@ def _tcl_value(value: Any) -> str:
         if all(_is_scalar(item) for item in value):
             return "{" + tcl_list(value) + "}"
         if all(isinstance(item, (list, tuple)) for item in value):
-            return "{" + tcl_nested_list(value) + "}"  # type: ignore[arg-type]
+            return "{" + tcl_nested_list(value) + "}"
         raise FlowError(f"不支持的 Tcl 计划列表混合类型：{value!r}")
     if value is None:
         return "{}"

@@ -55,6 +55,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[2]
 # 上位机是纯 Python 包：装了（.venv / pip install -e）就用装好的，没装也能直接跑
@@ -109,10 +110,18 @@ def phases_for(freq_hz: int) -> list[int]:
     return sorted(set(points))
 
 
+class ReportItem(TypedDict):
+    """一条验收检查记录（写入 JSON/Markdown 报告）。"""
+
+    name: str
+    ok: bool
+    detail: str
+
+
 class Report:
     def __init__(self) -> None:
-        self.items: list[dict] = []
-        self.rows: list[dict] = []
+        self.items: list[ReportItem] = []
+        self.rows: list[dict[str, object]] = []
 
     def check(self, name: str, ok: bool, detail: str = "") -> bool:
         self.items.append({"name": name, "ok": bool(ok), "detail": detail})
@@ -120,7 +129,7 @@ class Report:
         return bool(ok)
 
     @property
-    def failed(self) -> list[dict]:
+    def failed(self) -> list[ReportItem]:
         return [i for i in self.items if not i["ok"]]
 
 

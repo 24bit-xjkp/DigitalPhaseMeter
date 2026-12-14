@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from dpm_host import mathx as M
@@ -42,7 +43,7 @@ DRP_MIRROR_OFFSETS = (
 )
 
 
-def new_fpga(**kwargs) -> tuple[F.SimFpga, F.FakeClock]:
+def new_fpga(**kwargs: Any) -> tuple[F.SimFpga, F.FakeClock]:
     """建一个推进过一次 `poll()` 的模型（输入选择已跟随、MMCM 已锁定）。"""
     clock = F.FakeClock(1000.0)
     fpga = F.SimFpga(clock=clock, **kwargs)
@@ -59,7 +60,7 @@ def drp_status(fpga: F.SimFpga) -> int:
 # ------------------------------------------------------------------ 测量模型
 
 
-def _load_golden_vectors() -> list[dict]:
+def _load_golden_vectors() -> list[dict[str, Any]]:
     """读 `spec/golden/vectors.json`；文件缺失时返回空表（对应用例自动跳过）。"""
     if not os.path.exists(GOLDEN_PATH):
         return []
@@ -73,7 +74,7 @@ _GOLDEN_IDS = [f"{vec['freq_hz']}Hz-{vec['phase_requested_mdeg']}mdeg" for vec i
 
 @pytest.mark.skipif(not GOLDEN_VECTORS, reason="spec/golden/vectors.json 不存在")
 @pytest.mark.parametrize("vec", GOLDEN_VECTORS, ids=_GOLDEN_IDS)
-def test_matches_golden_counts(vec: dict) -> None:
+def test_matches_golden_counts(vec: dict[str, Any]) -> None:
     """测量模型必须与 `spec/gen_golden.py` 的独立参考实现逐位一致（原 subTest 逐组展开）。"""
     fpga, _clock = new_fpga()
     counts = fpga.measurement_model(2000, vec["freq_hz"], vec["phase_requested_mdeg"])

@@ -37,7 +37,7 @@ def read_text(path: str) -> str:
         return fh.read()
 
 
-def find_props(text: str) -> dict:
+def find_props(text: str) -> dict[str, str]:
     """从 XCI（JSON）或 HWH（XML）里抽出感兴趣的属性。"""
     props: dict[str, str] = {}
     for key in (

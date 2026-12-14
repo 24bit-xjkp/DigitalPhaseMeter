@@ -122,7 +122,7 @@ def test_cli_parser_defaults() -> None:
     assert args.force is False
 
 
-def _write_fake_cache(run_dir: Path, paths: RepoPaths, config: SearchConfig) -> dict:
+def _write_fake_cache(run_dir: Path, paths: RepoPaths, config: SearchConfig) -> dict[str, object]:
     run_dir.mkdir(parents=True, exist_ok=True)
     script = run_dir / SCRIPT_FILENAME
     script.write_text("&st\n", encoding="utf-8")
@@ -177,15 +177,21 @@ def test_ensure_search_result_skips_or_forces(tmp_path: Path, monkeypatch: pytes
     metadata = _write_fake_cache(run_dir, paths, config)
     from dpm_asic_flow import abc_search
 
-    def fail_run_search(*args, **kwargs):
+    def fail_run_search(*args: object, **kwargs: object) -> None:
         raise AssertionError("缓存命中时不应该重新搜索")
 
     monkeypatch.setattr(abc_search, "run_search", fail_run_search)
     assert ensure_search_result(paths, run_dir, config) == metadata
 
-    calls: list[tuple] = []
+    calls: list[tuple[RepoPaths, Path, SearchConfig, bool]] = []
 
-    def fake_run_search(inner_paths, inner_run_dir, inner_config, *, verbose=True):
+    def fake_run_search(
+        inner_paths: RepoPaths,
+        inner_run_dir: Path,
+        inner_config: SearchConfig,
+        *,
+        verbose: bool = True,
+    ) -> dict[str, object]:
         calls.append((inner_paths, inner_run_dir, inner_config, verbose))
         return {"best": {"ok": True}}
 

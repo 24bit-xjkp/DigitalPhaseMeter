@@ -839,7 +839,7 @@ def encode_set_gate(gate_target: int) -> bytes:
 def decode_set_gate(payload: bytes) -> int:
     _need(payload, 4, "SET_GATE")
     (gate_target,) = _U32.unpack_from(payload, 0)
-    return gate_target
+    return int(gate_target)
 
 
 # ---- SET_MODE (0x08)：mode u8
@@ -852,7 +852,7 @@ def encode_set_mode(mode: int) -> bytes:
 def decode_set_mode(payload: bytes) -> int:
     _need(payload, 1, "SET_MODE")
     (mode,) = _U8.unpack_from(payload, 0)
-    return mode
+    return int(mode)
 
 
 # ---- SET_SOURCE (0x09)：source u8 → sigStatus u32
@@ -865,14 +865,14 @@ def encode_set_source(source: int) -> bytes:
 def decode_set_source(payload: bytes) -> int:
     _need(payload, 1, "SET_SOURCE")
     (source,) = _U8.unpack_from(payload, 0)
-    return source
+    return int(source)
 
 
 def decode_sig_status_u32(payload: bytes) -> int:
     """`SET_SOURCE` 响应只有一个 u32（sigStatus）。"""
     _need(payload, 4, "SET_SOURCE 响应")
     (value,) = _U32.unpack_from(payload, 0)
-    return value
+    return int(value)
 
 
 # ---- SET_SIG (0x0A) / GET_SIG (0x0B)
@@ -909,7 +909,7 @@ def encode_set_sig(freq_hz: int, phase_milli_deg: int) -> bytes:
 def decode_set_sig(payload: bytes) -> tuple[int, int]:
     """解析 `SET_SIG` 请求 → (freqHz, phaseMilliDeg)。"""
     _need(payload, 8, "SET_SIG")
-    return struct.unpack_from("<II", payload, 0)  # type: ignore[return-value]
+    return struct.unpack_from("<II", payload, 0)
 
 
 def encode_sig_info(info: SigInfo) -> bytes:

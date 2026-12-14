@@ -446,7 +446,8 @@ def cmd_sig(args: argparse.Namespace, client: DpmClient) -> int:
         if sol.ok:
             words = S.drp_words(sol)
             print("      DRP 字：" + "  ".join(f"0x{off:03X}=0x{value:08X}" for off, value in words.as_pairs()))
-            grid = S.mmcm_phase_grid_milli_deg(sol.div) if sol.div else None
+            assert sol.div  # ok 的求解结果必有有效分频比
+            grid = S.mmcm_phase_grid_milli_deg(sol.div)
             print(f"      相位网格 45/D = {float(grid) / 1000:.4f}°（D={sol.div}）")
         supported, reason = S.phase_supported(phase_mdeg, semantics)
         if not supported:
@@ -471,11 +472,11 @@ def cmd_sig(args: argparse.Namespace, client: DpmClient) -> int:
         )
         print(f"GET_SIG → f={echo.freq_hz / 1e6:g} MHz 相位差={echo.phase_deg:g}° " f"VCO={echo.vco_hz / 1e6:g} MHz D={echo.div}")
         if info.phase_milli_deg != phase_mdeg:
-            grid = S.mmcm_phase_grid_milli_deg(info.div) if info.div else None
+            echo_grid = S.mmcm_phase_grid_milli_deg(info.div) if info.div else None
             kind = "量化" if semantics.phase_controllable else "相位字未接入（当前 bitstream 不可在线改相位）"
             print(
                 f"注意：请求相位 {phase_mdeg / 1000:g}° 与实现相位 {info.phase_milli_deg / 1000:g}° 不同（{kind}"
-                + (f"，网格 45/D = {float(grid) / 1000:.4f}°" if grid else "")
+                + (f"，网格 45/D = {float(echo_grid) / 1000:.4f}°" if echo_grid else "")
                 + "）"
             )
     return EXIT_OK
@@ -647,9 +648,9 @@ def cmd_scan(args: argparse.Namespace, client: DpmClient) -> int:
             head = "、".join(skipped[:6]) + ("…" if len(skipped) > 6 else "")
             print(f"  其中 {len(skipped)} 个 (频点, 相位) 超出相位码上界（`m ≤ 511`），会被跳过：{head}")
             print(f"  实际可扫 {len(freqs) * len(phases) - len(skipped)} 行")
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
 
-    def on_row(row: dict) -> None:
+    def on_row(row: dict[str, Any]) -> None:
         rows.append(row)
         if not args.json:
             print(

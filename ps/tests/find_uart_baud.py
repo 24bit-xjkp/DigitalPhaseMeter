@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "host"))
 from dpm_host.protocol import Cmd, decode_frame, encode_frame  # noqa: E402
 
 try:
-    import serial  # type: ignore
+    import serial
 except ImportError:  # pragma: no cover
     print("需要 pyserial：pip install pyserial", file=sys.stderr)
     raise SystemExit(2)

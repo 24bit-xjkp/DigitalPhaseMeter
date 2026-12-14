@@ -11,6 +11,7 @@ import json
 import os
 import random
 from fractions import Fraction
+from typing import Any
 
 import pytest
 from dpm_host import mathx as M
@@ -22,7 +23,7 @@ SLOW = 50_000_000
 DSP = 450_000_000
 
 
-def load_golden() -> tuple[list[dict], str]:
+def load_golden() -> tuple[list[dict[str, Any]], str]:
     """读 `spec/golden/vectors.json`；文件不存在时用**本测试自算**的向量（并标注来源）。"""
     if os.path.exists(GOLDEN_PATH):
         with open(GOLDEN_PATH, encoding="utf-8") as fh:
@@ -33,9 +34,9 @@ def load_golden() -> tuple[list[dict], str]:
     return _self_computed_vectors(), "自算向量（spec/golden/vectors.json 不存在）"
 
 
-def _self_computed_vectors() -> list[dict]:
+def _self_computed_vectors() -> list[dict[str, Any]]:
     """独立参考实现（用 Fraction 精确算，不与 mathx 共用代码），覆盖 8 组以上。"""
-    vectors = []
+    vectors: list[dict[str, Any]] = []
     freqs = (
         5_000_000,
         6_000_000,
@@ -79,7 +80,7 @@ _VECTOR_IDS = [f"{vec['freq_hz']}Hz-{vec['phase_requested_mdeg']}mdeg" for vec i
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _report_vector_source(request):
+def _report_vector_source(request: pytest.FixtureRequest) -> str:
     """保留原来 `setUpClass` 的那条信息输出：金标准向量来源与组数（直接写终端，不受 capture 影响）。"""
     reporter = request.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
@@ -96,7 +97,7 @@ def test_vector_count_at_least_eight() -> None:
 
 
 @pytest.mark.parametrize("vec", VECTORS, ids=_VECTOR_IDS)
-def test_golden_bit_exact(vec: dict) -> None:
+def test_golden_bit_exact(vec: dict[str, Any]) -> None:
     """`freqMilliHz`（= Hz）与 `phaseMilliDeg` 都必须逐位一致。"""
     freq = M.freq_field(vec["edge_cnt"], vec["gate_cnt"], SLOW)
     phase = M.phase_milli_deg(vec["phase_cnt"], vec["gate_cnt"], vec["edge_cnt"], SLOW, DSP)
@@ -105,7 +106,7 @@ def test_golden_bit_exact(vec: dict) -> None:
 
 
 @pytest.mark.parametrize("vec", VECTORS, ids=_VECTOR_IDS)
-def test_meas_calc_matches_golden(vec: dict) -> None:
+def test_meas_calc_matches_golden(vec: dict[str, Any]) -> None:
     """`meas_calc` 一次算出的频率/相位同样逐位一致。"""
     calc = M.meas_calc(vec["gate_cnt"], vec["edge_cnt"], vec["phase_cnt"], SLOW, DSP)
     assert calc.freq_hz == vec["freq_milli_hz"]
@@ -113,7 +114,7 @@ def test_meas_calc_matches_golden(vec: dict) -> None:
 
 
 @pytest.mark.parametrize("vec", VECTORS, ids=_VECTOR_IDS)
-def test_phase_cycles_are_integral(vec: dict) -> None:
+def test_phase_cycles_are_integral(vec: dict[str, Any]) -> None:
     """`phaseCnt / edgeCnt` 必须是整数个 DSP 周期（相位量化下界，不是缺陷）。"""
     assert vec["phase_cnt"] % vec["edge_cnt"] == 0
     cycles = M.phase_cycles(vec["phase_cnt"], vec["edge_cnt"])

@@ -215,7 +215,7 @@ quit -noprompt
 """
 
 
-def parse_magic_drc(log: Path, top: str) -> dict:
+def parse_magic_drc(log: Path, top: str) -> dict[str, object]:
     text = log.read_text(errors="replace")
     counts: dict[str, int] = {}
     match = re.search(r"DPM_COUNTS=(.*)", text)
@@ -240,7 +240,7 @@ def parse_magic_drc(log: Path, top: str) -> dict:
     return {"cell_errors": counts, "top": top, "top_errors": counts.get(top, 0), "top_rules": rules}
 
 
-def run_magic_drc(work: Path, gds: Path, top: str, magic: Path, magicrc: Path, env: dict[str, str]) -> dict:
+def run_magic_drc(work: Path, gds: Path, top: str, magic: Path, magicrc: Path, env: dict[str, str]) -> dict[str, object]:
     tcl = work / "magic_drc.tcl"
     tcl.write_text(MAGIC_DRC_TCL)
     log = work / "magic_drc.log"
@@ -253,7 +253,7 @@ def run_magic_drc(work: Path, gds: Path, top: str, magic: Path, magicrc: Path, e
     return result
 
 
-def run_klayout_drc(work: Path, gds: Path, deck: Path, klayout: Path, threads: int = 16) -> dict:
+def run_klayout_drc(work: Path, gds: Path, deck: Path, klayout: Path, threads: int = 16) -> dict[str, object]:
     report = work / "klayout_drc.xml"
     command = [
         str(klayout),
@@ -277,7 +277,7 @@ def run_klayout_drc(work: Path, gds: Path, deck: Path, klayout: Path, threads: i
     code = run(command, log, work)
     by_rule: dict[str, int] = {}
     by_cell: dict[str, int] = {}
-    items: list[dict] = []
+    items: list[dict[str, str]] = []
     if report.exists():
         root = ET.parse(report).getroot()
         items_node = root.find("items")
@@ -285,7 +285,7 @@ def run_klayout_drc(work: Path, gds: Path, deck: Path, klayout: Path, threads: i
             category = (item.findtext("category") or "").strip("'")
             cell = item.findtext("cell") or ""
             value_node = item.find("values/value")
-            value = value_node.text if value_node is not None else ""
+            value = (value_node.text or "") if value_node is not None else ""
             by_rule[category] = by_rule.get(category, 0) + 1
             by_cell[cell] = by_cell.get(cell, 0) + 1
             items.append({"cell": cell, "rule": category, "geometry": value})
@@ -505,7 +505,7 @@ def parse_def_special_nets(path: Path) -> dict[str, list[tuple[str, str]]]:
     return nets
 
 
-def relabel_layout_special_nets(layout_spice: Path, def_file: Path, out: Path) -> dict:
+def relabel_layout_special_nets(layout_spice: Path, def_file: Path, out: Path) -> dict[str, object]:
     """按 DEF SPECIALNETS 把 magic 提取出的顶层 net 改回逻辑电源名。
 
     magic 的 DEF 读取器只用几何连接给 net 起名：core 的 VPWR/VGND 会变成
@@ -630,7 +630,7 @@ class _UnionFind:
             self.parent[a] = b
 
 
-def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str, out: Path, padframe: bool = False) -> dict:
+def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str, out: Path, padframe: bool = False) -> dict[str, object]:
     """用门级网表 + DEF 的物理单元生成与版图同构的 blackbox 级 SPICE。
 
     两侧的单元子电路都是空定义（blackbox），因此 netgen 只比对顶层连线；DEF 里
@@ -746,7 +746,7 @@ def build_schematic(layout_spice: Path, netlist: Path, def_file: Path, top: str,
     }
 
 
-def run_netgen(netgen: Path, setup: Path, layout: Path, schematic: Path, top: str, work: Path) -> dict:
+def run_netgen(netgen: Path, setup: Path, layout: Path, schematic: Path, top: str, work: Path) -> dict[str, object]:
     log = work / "netgen.log"
     report = work / "netgen.out"
     command = [str(netgen), "-batch", "lvs", f"{layout} {top}", f"{schematic} {top}", str(setup), str(report)]
@@ -819,12 +819,20 @@ puts "DPM_POWER_DONE"
 """
 
 
-def parse_ir_report(log: Path) -> dict:
+def _required_group(pattern: str, text: str) -> str:
+    """读取必然存在的正则分组；缺失时给出明确错误而不是 AttributeError。"""
+    match = re.search(pattern, text)
+    if match is None:
+        raise ValueError(f"报告里缺少字段：{pattern}")
+    return match.group(1)
+
+
+def parse_ir_report(log: Path) -> dict[str, dict[str, object]]:
     """解析 psm 的 IR/EM 文本报告（每个 `IR report` 段落一组）。"""
 
     text = log.read_text(errors="replace")
     blocks = re.split(r"#{6,} IR report #{6,}", text)
-    results: dict[str, dict] = {}
+    results: dict[str, dict[str, object]] = {}
     for block in blocks[1:]:
         net = re.search(r"Net\s+:\s*(\S+)", block)
         if not net:
@@ -847,15 +855,15 @@ def parse_ir_report(log: Path) -> dict:
             segment = em.group(1)
             results[name].update(
                 {
-                    "em_max_current_a": float(re.search(r"Maximum current\s+:\s*([\d.eE+-]+)", segment).group(1)),
-                    "em_average_current_a": float(re.search(r"Average current\s+:\s*([\d.eE+-]+)", segment).group(1)),
-                    "em_resistors": int(re.search(r"Number of resistors:\s*(\d+)", segment).group(1)),
+                    "em_max_current_a": float(_required_group(r"Maximum current\s+:\s*([\d.eE+-]+)", segment)),
+                    "em_average_current_a": float(_required_group(r"Average current\s+:\s*([\d.eE+-]+)", segment)),
+                    "em_resistors": int(_required_group(r"Number of resistors:\s*(\d+)", segment)),
                 }
             )
     return results
 
 
-def summarize_voltage_csv(path: Path) -> dict:
+def summarize_voltage_csv(path: Path) -> dict[str, object]:
     if not path.exists():
         return {}
     rows = path.read_text(errors="replace").splitlines()
@@ -883,7 +891,7 @@ def summarize_voltage_csv(path: Path) -> dict:
     }
 
 
-def summarize_em_csv(path: Path) -> dict:
+def summarize_em_csv(path: Path) -> dict[str, object]:
     if not path.exists():
         return {}
     rows = path.read_text(errors="replace").splitlines()
@@ -931,7 +939,7 @@ def run_power(
     corner: str,
     vdd: float,
     env: dict[str, str],
-) -> dict:
+) -> dict[str, object]:
     work.mkdir(parents=True, exist_ok=True)
     tcl = work / "power.tcl"
     tcl.write_text(POWER_TCL)
@@ -961,7 +969,7 @@ def run_power(
         if match:
             total = float(match.group(1))
     core_power = os.environ.get("DPM_CORE_POWER", "VDD") if env is None else env.get("DPM_CORE_POWER", "VDD")
-    result: dict = {
+    result: dict[str, object] = {
         "exit_code": code,
         "log": str(log),
         "nets": report,
@@ -998,7 +1006,7 @@ def def_has_macro(def_file: Path) -> bool:
     return re.search(r"^\s*-\s+\S+\s+PhaseMeter\s", def_file.read_text(errors="replace"), re.MULTILINE) is not None
 
 
-def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool | None = None) -> dict:
+def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool | None = None) -> dict[str, Path]:
     files = {
         "def": need(run_dir / "final.def", "顶层 DEF"),
         "netlist": need(run_dir / "final.v", "顶层门级网表"),
@@ -1024,7 +1032,7 @@ def resolve_run_files(run_dir: Path, macro_dir: Path, design: str, macro: bool |
 
 
 def run_drc(
-    args,
+    args: argparse.Namespace,
     paths: RepoPaths,
     pdk: Path,
     pdk_root: Path,
@@ -1036,10 +1044,10 @@ def run_drc(
     netgen: Path | None,
     klayout: Path | None,
     use_magic: bool = True,
-) -> dict:
+) -> dict[str, object]:
     out = work / tag
     out.mkdir(parents=True, exist_ok=True)
-    result: dict = {"gds": str(gds), "top": top}
+    result: dict[str, object] = {"gds": str(gds), "top": top}
     if not use_magic:
         result["magic"] = {"skipped": "padframe GDS 的 sky130_fd_io pad 单元不在 sky130A magic tech 的检查范围内"}
     elif magic is not None:
@@ -1061,7 +1069,7 @@ def run_drc(
 
 
 def run_lvs(
-    args,
+    args: argparse.Namespace,
     paths: RepoPaths,
     pdk: Path,
     work: Path,
@@ -1075,10 +1083,10 @@ def run_lvs(
     netgen: Path | None,
     pdk_root: Path,
     padframe: bool = False,
-) -> dict:
+) -> dict[str, object]:
     out = work / tag
     out.mkdir(parents=True, exist_ok=True)
-    result: dict = {"def": str(def_file), "netlist": str(netlist), "top": top}
+    result: dict[str, object] = {"def": str(def_file), "netlist": str(netlist), "top": top}
     if magic is None or netgen is None:
         result["skipped"] = "找不到 magic 或 netgen"
         return result
@@ -1102,7 +1110,7 @@ def run_lvs(
 
 
 def run_power_analysis(
-    args,
+    args: argparse.Namespace,
     paths: RepoPaths,
     work: Path,
     tag: str,
@@ -1114,7 +1122,7 @@ def run_power_analysis(
     sdc: Path,
     openroad: Path | None,
     env: dict[str, str],
-) -> dict:
+) -> dict[str, object]:
     out = work / tag
     out.mkdir(parents=True, exist_ok=True)
     if openroad is None:
@@ -1126,7 +1134,7 @@ def run_power_analysis(
     return run_power(out, openroad, tech_lef, cell_lefs, odb, all_libs, corner_libs, sdc, args.corner, args.voltage, env)
 
 
-def summarize(design: str, result: dict) -> str:
+def summarize(design: str, result: dict[str, object]) -> str:
     lines = [f"# ASIC signoff：{design}", ""]
     for tag, data in result.items():
         if not isinstance(data, dict):
@@ -1225,10 +1233,10 @@ def main(argv: list[str] | None = None) -> int:
         "DPM_PDK": str(pdk),
         "DPM_CORE_POWER": "VDDC" if padframe else "VDD",
     }
-    results: dict = {}
+    results: dict[str, object] = {}
 
     top_tag = "top"
-    top_result: dict = {}
+    top_result: dict[str, object] = {}
     if "drc" in steps:
         top_result["drc"] = run_drc(
             args, paths, pdk, pdk_root, out, top_tag, files["gds"], top_cell, magic, netgen, klayout, use_magic=not padframe
@@ -1293,7 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
         hs = pdk / "libraries" / "sky130_fd_sc_hs" / "latest"
         hs_tech_lef = need(hs / "tech" / "sky130_fd_sc_hs.tlef", "HS 技术 LEF")
         hs_cells_lef = need(paths.build_dir / "sky130_fd_sc_hs_cells.lef", "合并后的 HS 单元 LEF")
-        block: dict = {}
+        block: dict[str, object] = {}
         if "drc" in steps:
             block["drc"] = run_drc(args, paths, pdk, pdk_root, out, "macro", files["macro_gds"], "PhaseMeter", magic, netgen, klayout)
         if "lvs" in steps:

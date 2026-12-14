@@ -5,7 +5,7 @@ DigitalPhaseMeter 的 PC 侧 Python 上位机：实现 [`docs/ps-protocol.md`](.
 寄存器级 + 测量级 PL 仿真后端（没有硬件时把整条上位机链路跑通）。
 工程已完成并通过实测验收（2026-10-19）。
 
-运行期依赖 `pyserial` 与 `PySide6`，开发期依赖 `pytest` / `black` / `isort`（见仓库根
+运行期依赖 `pyserial` 与 `PySide6`，开发期依赖 `pytest` / `black` / `isort` / `mypy`（及 `types-pyserial` 存根，见仓库根
 `pyproject.toml`），环境由 `uv` 管理，直接 `uv run ...` 即可。协议契约以
 [`docs/ps-protocol.md`](../docs/ps-protocol.md) 为准；无硬件验证、pty 后端与超时口径的工具细节
 见 [`.agents/skills/dpm-host-protocol`](../.agents/skills/dpm-host-protocol/SKILL.md)。
@@ -46,11 +46,12 @@ uv run pytest -q                # 全量（当前 735 项通过）
 uv run pytest -q -m slow        # 只跑 slow 标记（长耗时，默认也会执行）
 ```
 
-格式检查覆盖整棵 Python 脚本树（行宽 140、isort profile = black，参数取自 `pyproject.toml`）：
+格式与类型检查覆盖整棵 Python 脚本树（行宽 140、isort profile = black、mypy strict，配置取自 `pyproject.toml`）：
 
 ```bash
-uv run black --check host/ spec/ ps/       # 期望 exit 0（全部 left unchanged）
-uv run isort --check-only host/ spec/ ps/  # 期望 exit 0（正常时会打印 Skipped N files）
+uv run black --check host/ spec/ ps/ asic/flow vivado/flow       # 期望 exit 0（全部 left unchanged）
+uv run isort --check-only host/ spec/ ps/ asic/flow vivado/flow  # 期望 exit 0（正常时会打印 Skipped N files）
+uv run mypy -n "$(nproc)"                                        # 期望 Success: no issues found
 ```
 
 ## 3. 无硬件：`sim_server` + CLI
@@ -247,7 +248,8 @@ uv run python host/tools/gui_smoke.py --scan     # 再跑一次 2×3 扫描并�
 | 入口 | 覆盖 |
 | --- | --- |
 | `uv run pytest -q` | 上位机与协议全量单测/pty 端到端（当前 735 项通过） |
-| `uv run black --check host/ spec/ ps/`、`uv run isort --check-only host/ spec/ ps/` | 脚本树格式与导入顺序 |
+| `uv run black --check host/ spec/ ps/ asic/flow vivado/flow`、`uv run isort --check-only host/ spec/ ps/ asic/flow vivado/flow` | 脚本树格式与导入顺序 |
+| `uv run mypy -n "$(nproc)"` | 全仓库 Python strict 类型检查 |
 | `uv run python spec/selftest_spec.py` | 文档 ↔ C 头文件 ↔ 金标准三方一致性（当前 0 失败） |
 | `uv run python host/tools/gui_smoke.py [--scan]` | GUI 冒烟 + 截图 |
 | `uv run python host/tools/interop_host_main.py --spawn ./ps/build/host_main` | 与 C 侧服务端（同一份 `dpm_cmd.c`）互通 |

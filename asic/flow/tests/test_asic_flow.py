@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 
@@ -674,7 +675,7 @@ def test_run_gds_padframe_uses_ovtv2_and_io_cells_root(monkeypatch: pytest.Monke
     (paths.openroad_dir / "final.def").write_text("", encoding="utf-8")
 
     # 只验证命令拼装，不启动 KLayout；把 stream/模式判断替换成记录器。
-    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(cli, "padframe_mode", lambda: True)
     captured: list[list[str]] = []
 

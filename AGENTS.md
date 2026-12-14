@@ -47,6 +47,7 @@
 | `uv run dpm-vivado-flow` | 增量打包 IP、创建/刷新 block design、综合实现与导出 XSA（`vivado/flow/`；Tcl 脚本是其执行层） |
 | `bash ps/build.sh`       | 交叉编译 PS 侧裸机程序，并构建宿主机验证台                                                    |
 | `uv run pytest`          | PC 侧 Python 测试（`host/tests`，pytest 原生写法）与 GUI 冒烟测试入口                         |
+| `uv run mypy -n "$(nproc)"` | 全仓库 Python 静态类型检查（strict 配置在根 `pyproject.toml`）                              |
 | `uv run dpm-asic-flow`   | Yosys + OpenROAD 的 675MHz ASIC 实现（固定 PhaseMeter HS 硬宏 + HD 顶层；默认综合前搜索/复用硬宏 ABC 脚本，缓存于 `build/asic/abc_search/cache.json`，`--force-abc-search` 强制重搜、`--no-abc-search` 关闭；综合、floorplan、CTS、布线、可选 GDS）；`--padframe` 为 11 个 OVTV2 信号 pad + 3.3V HVC / 1.8V LVC / 共用 VSS 三个电源 pad 分到 die 四边的 padframe（die 692.4x726um，Chisel 生成的 `DigitalPhaseMeterPadFrame` 与 core 一起综合、控制脚经 hilomap + repair_tie_fanout 接 tie cell，完整跑到 GDS，LVS 已 match、KLayout DRC 仅剩 8 条 OVTV2 pad 单元内部 m1.3ab（集成部分 0））；PDK 派生文件由 `uv run dpm-prepare-pdk` 准备；见 `asic/README.md`） |
 | `uv run dpm-asic-abc-search` | 用 Python 模拟退火搜索 PhaseMeter 硬宏的 ABC（GIA/`abc_new`）脚本，按布局后 WNS+面积评估；默认复用/写入 `build/asic/abc_search/` 缓存（含超参数与评估上下文），`--force` 强制重搜；见 `asic/README.md` 的「ABC 脚本搜索」 |
 | `uv run dpm-asic-signoff` | 对 ASIC 产物做 magic/KLayout layout DRC、magic+netgen 顶层 LVS、OpenROAD psm IR/EM（`--design macro675` 或 `--design padframe`；可用 `--run-dir` 分析保存下来的快照；见 `asic/README.md` 的「签核分析」） |

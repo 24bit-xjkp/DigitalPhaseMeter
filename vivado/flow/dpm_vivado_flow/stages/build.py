@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -107,7 +108,7 @@ def hook_assignments(paths: RepoPaths, vendor: list[str]) -> list[list[str]]:
     return rows
 
 
-def _verify_bd_matches_ips(paths: RepoPaths, bd_stamp: dict[str, object]) -> None:
+def _verify_bd_matches_ips(paths: RepoPaths, bd_stamp: Mapping[str, object]) -> None:
     for ip, spec in CUSTOM_IPS.items():
         ip_dir = paths.ip_dir / spec["ip_dir"]
         if not ip_dir.is_dir():
@@ -119,7 +120,7 @@ def _verify_bd_matches_ips(paths: RepoPaths, bd_stamp: dict[str, object]) -> Non
             )
 
 
-def _fallback_vendor_fp(bd_stamp: dict[str, object], hook_hash: str, vivado: str) -> str:
+def _fallback_vendor_fp(bd_stamp: Mapping[str, object], hook_hash: str, vivado: str) -> str:
     return ip_synth_inputs(
         base=f"{bd_stamp.get('structure')}|{bd_stamp.get('args')}",
         strategy_sig="default",
@@ -131,7 +132,7 @@ def _fallback_vendor_fp(bd_stamp: dict[str, object], hook_hash: str, vivado: str
 def expected_fingerprints(
     paths: RepoPaths,
     runs: list[str],
-    bd_stamp: dict[str, object],
+    bd_stamp: Mapping[str, object],
     vivado: str,
     retiming: int,
     dsp_budget: int,
@@ -198,7 +199,7 @@ def expected_fingerprints(
 def decide(
     paths: RepoPaths,
     vivado: str,
-    bd_stamp: dict[str, object],
+    bd_stamp: Mapping[str, object],
     options: BuildOptions,
 ) -> BuildDecision:
     runs = discover_runs(paths)
@@ -322,7 +323,7 @@ def _update_runs(
     vivado: str,
     decision: BuildDecision,
     runs_seen: list[str],
-    bd_stamp: dict[str, object],
+    bd_stamp: Mapping[str, object],
     options: BuildOptions,
 ) -> None:
     hook_vendor_hash = sha256_file(paths.hook_vendor_ip)
@@ -366,7 +367,7 @@ def build_stage(
     paths: RepoPaths,
     runner: VivadoRunner,
     vivado: str,
-    bd_stamp: dict[str, object],
+    bd_stamp: Mapping[str, object],
     options: BuildOptions,
 ) -> RunResult | None:
     decision = decide(paths, vivado, bd_stamp, options)
@@ -430,7 +431,7 @@ def build_stage(
 def status(
     paths: RepoPaths,
     vivado: str,
-    bd_stamp_current: dict[str, object] | None = None,
+    bd_stamp_current: Mapping[str, object] | None = None,
     *,
     retiming: int = 0,
     dsp_budget: int = DEFAULT_DSP_BUDGET,
