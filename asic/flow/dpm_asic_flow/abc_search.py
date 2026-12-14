@@ -1,23 +1,27 @@
-"""PhaseMeter 宏观的 ABC 脚本搜索（类似 OpenROAD resynth 的 Python 实现）。
+"""PhaseMeter 硬宏与顶层 HD 模块的 ABC 脚本搜索（类似 OpenROAD resynth 的 Python 实现）。
 
 流程：
   1. 用 Yosys 的 ``abc_new``（GIA/ABC9 前端）运行候选 GIA 脚本，脚本末尾固定
      追加一次标准单元映射（``&if -g -K 6; &synch2 -r; &nf``）；
-  2. 解析综合网表的 HS 单元面积；
-  3. 用 ``asic/synth/abc_eval_macro.tcl`` 做一次快速 floorplan + 全局布局 +
-     repair_design + 详细布局，得到 placement 后的 ss setup WNS；
-  4. 以 ``wns - area_weight * area`` 为目标，用模拟退火搜索操作序列；
-  5. 把每个候选的脚本、网表、日志与指标写到 ``build/asic/abc_search/``。
+  2. 解析综合网表的标准单元面积：硬宏用 HS 库，顶层用 HD 库；
+  3. 硬宏可选 ``asic/synth/abc_eval_macro.tcl`` 做一次快速 floorplan + 全局
+     布局 + repair_design + 详细布局，得到 placement 后的 ss setup WNS；顶层
+     固定按综合面积评估（50MHz 时序余量很大，面积是主要目标）；
+  4. 以 ``wns - area_weight * area`` 为目标（顶层只有面积项），用模拟退火
+     搜索操作序列；
+  5. 把每个候选的脚本、网表、日志与指标写到目标对应的缓存目录。
 
 用法::
 
     uv run dpm-asic-abc-search --iters 60
     uv run dpm-asic-abc-search --metric synth --iters 120
+    uv run dpm-asic-abc-search --target top --iters 60
     uv run dpm-asic-abc-search --candidate-script path/to/seed.abc --iters 20
 
-搜索结果与搜索超参数缓存到 ``build/asic/abc_search/`` 的 ``best.abc`` /
-``cache.json``；``dpm-asic-flow`` 的默认 ``synth``/``all`` 会先调用本模块，
-命中缓存时跳过搜索并报告，超参数/评估上下文变化时自动重搜。直接运行
+搜索结果与搜索超参数缓存到 ``build/asic/abc_search/``（硬宏）或
+``build/asic/abc_search_top/``（顶层）的 ``best.abc`` / ``cache.json``；
+``dpm-asic-flow`` 的默认 ``synth``/``all`` 会先调用本模块，命中缓存时跳过
+搜索并报告，超参数/评估上下文变化时自动重搜。直接运行
 ``dpm-asic-abc-search`` 时也可以复用同一缓存，``--force`` 强制重搜。
 """
 
@@ -47,12 +51,15 @@ SEARCH_CACHE_VERSION = 1
 SEARCH_ALGORITHM_VERSION = 1
 CACHE_FILENAME = "cache.json"
 SCRIPT_FILENAME = "best.abc"
+SEARCH_TARGETS = ("macro", "top")
+TOP_SEARCH_DIRNAME = "abc_search_top"
 
 
 @dataclass(frozen=True)
 class SearchConfig:
     """一次脚本搜索的全部超参数（也是缓存比较的输入）。"""
 
+    target: str = "macro"
     metric: str = "place"
     iters: int = 40
     seed: int = 1
@@ -68,7 +75,10 @@ class SearchConfig:
     no_baseline: bool = False
 
     def validate(self) -> None:
+        assert self.target in SEARCH_TARGETS, f"搜索 target 必须是 {'/'.join(SEARCH_TARGETS)}，收到 {self.target!r}"
         assert self.metric in ("place", "synth"), f"搜索 metric 必须是 place/synth，收到 {self.metric!r}"
+        if self.target == "top":
+            assert self.metric == "synth", "顶层目标的 ABC 搜索固定按综合面积评估（metric=synth）"
         assert self.iters >= 0, f"搜索 iters 必须 >= 0，收到 {self.iters}"
         assert self.initial_ops >= 1, f"搜索 initial_ops 必须 >= 1，收到 {self.initial_ops}"
         assert self.temperature > 0.0, f"搜索 temperature 必须 > 0，收到 {self.temperature}"
@@ -82,25 +92,33 @@ class SearchConfig:
             assert path.is_file(), f"搜索种子脚本不存在：{path}"
 
     @classmethod
-    def from_env(cls) -> "SearchConfig":
-        """从 ``DPM_ABC_SEARCH_*`` 环境变量构造配置，供 dpm-asic-flow 使用。"""
+    def from_env(cls, target: str = "macro") -> "SearchConfig":
+        """从目标对应的环境变量构造配置，供 dpm-asic-flow 使用。
 
-        candidate_text = os.environ.get("DPM_ABC_SEARCH_CANDIDATE_SCRIPTS", "").strip()
+        硬宏读取 ``DPM_ABC_SEARCH_*``，顶层读取 ``DPM_TOP_ABC_SEARCH_*``。
+        顶层默认用 ``metric=synth``（只看综合面积），硬宏默认 ``metric=place``。
+        """
+
+        prefix = "DPM_ABC_SEARCH_" if target == "macro" else "DPM_TOP_ABC_SEARCH_"
+        default_metric = "place" if target == "macro" else "synth"
+        candidate_text = os.environ.get(f"{prefix}CANDIDATE_SCRIPTS", "").strip()
         candidate_scripts = tuple(part for part in candidate_text.split(os.pathsep) if part) if candidate_text else ()
+        metric = os.environ.get(f"{prefix}METRIC", default_metric).strip() or default_metric
         config = cls(
-            metric=os.environ.get("DPM_ABC_SEARCH_METRIC", "place").strip() or "place",
-            iters=int(os.environ.get("DPM_ABC_SEARCH_ITERS", "40")),
-            seed=int(os.environ.get("DPM_ABC_SEARCH_SEED", "1")),
-            initial_ops=int(os.environ.get("DPM_ABC_SEARCH_INITIAL_OPS", "3")),
-            temperature=float(os.environ.get("DPM_ABC_SEARCH_TEMPERATURE", "0.03")),
-            revert_after=int(os.environ.get("DPM_ABC_SEARCH_REVERT_AFTER", "15")),
-            max_body=int(os.environ.get("DPM_ABC_SEARCH_MAX_BODY", "30")),
-            area_weight=float(os.environ.get("DPM_ABC_SEARCH_AREA_WEIGHT", "1e-4")),
-            target_wns=float(os.environ.get("DPM_ABC_SEARCH_TARGET_WNS", "0.1")),
-            target_penalty=float(os.environ.get("DPM_ABC_SEARCH_TARGET_PENALTY", "2.0")),
-            timeout=float(os.environ.get("DPM_ABC_SEARCH_TIMEOUT", "180.0")),
+            target=target,
+            metric=metric,
+            iters=int(os.environ.get(f"{prefix}ITERS", "40")),
+            seed=int(os.environ.get(f"{prefix}SEED", "1")),
+            initial_ops=int(os.environ.get(f"{prefix}INITIAL_OPS", "3")),
+            temperature=float(os.environ.get(f"{prefix}TEMPERATURE", "0.03")),
+            revert_after=int(os.environ.get(f"{prefix}REVERT_AFTER", "15")),
+            max_body=int(os.environ.get(f"{prefix}MAX_BODY", "30")),
+            area_weight=float(os.environ.get(f"{prefix}AREA_WEIGHT", "1e-4")),
+            target_wns=float(os.environ.get(f"{prefix}TARGET_WNS", "0.1")),
+            target_penalty=float(os.environ.get(f"{prefix}TARGET_PENALTY", "2.0")),
+            timeout=float(os.environ.get(f"{prefix}TIMEOUT", "180.0")),
             candidate_scripts=candidate_scripts,
-            no_baseline=os.environ.get("DPM_ABC_SEARCH_NO_BASELINE", "0") == "1",
+            no_baseline=os.environ.get(f"{prefix}NO_BASELINE", "0") == "1",
         )
         config.validate()
         return config
@@ -153,7 +171,6 @@ SIMPLE_SEED_BODIES: tuple[tuple[str, ...], ...] = (
     *(ABC_SPEED_BODY[0 : 3 + 5 * cycles] for cycles in (1, 2, 3)),
 )
 
-_NETLIST_CELL_RE = re.compile(r"^\s*(sky130_fd_sc_hs__\w+)\s+", re.MULTILINE)
 _LIBERTY_CELL_RE = re.compile(r"\bcell\s*\(\s*\"?([A-Za-z0-9_]+)\"?\s*\)\s*\{")
 _LIBERTY_AREA_RE = re.compile(r"\barea\s*:\s*([0-9.eE+-]+)\s*;")
 _OPENROAD_AREA_RE = re.compile(r"^EVAL_AREA\s+([0-9.eE+-]+)\s*$", re.MULTILINE)
@@ -226,10 +243,14 @@ def parse_liberty_areas(text: str) -> dict[str, float]:
     return areas
 
 
-def netlist_area(netlist: Path, areas: LibertyAreas) -> tuple[float, int]:
-    """统计网表里 HS 标准单元的总面积与单元数。"""
+def netlist_area(
+    netlist: Path,
+    areas: LibertyAreas,
+    cell_prefix: str = "sky130_fd_sc_hs__",
+) -> tuple[float, int]:
+    """统计网表里指定库前缀标准单元的总面积与单元数。"""
     text = netlist.read_text(encoding="utf-8", errors="replace")
-    cells = _NETLIST_CELL_RE.findall(text)
+    cells = re.findall(r"^\s*(" + re.escape(cell_prefix) + r"\w+)\s+", text, re.MULTILINE)
     total = sum(areas.area(cell) for cell in cells)
     return total, len(cells)
 
@@ -293,6 +314,7 @@ class AbcSearch:
         paths: RepoPaths,
         run_dir: Path,
         *,
+        target: str = "macro",
         metric: str = "place",
         area_weight: float = 1e-4,
         target_wns_ns: float = 0.1,
@@ -300,8 +322,13 @@ class AbcSearch:
         timeout_s: float = 180.0,
         verbose: bool = True,
     ) -> None:
+        if target not in SEARCH_TARGETS:
+            raise SystemExit(f"搜索 target 必须是 {'/'.join(SEARCH_TARGETS)}，收到 {target!r}")
+        if target == "top" and metric != "synth":
+            raise SystemExit("顶层目标的 ABC 搜索固定按综合面积评估（metric=synth）")
         self.paths = paths
         self.run_dir = run_dir
+        self.target = target
         self.metric = metric
         self.area_weight = area_weight
         self.target_wns_ns = target_wns_ns
@@ -317,16 +344,38 @@ class AbcSearch:
         self.results_path = run_dir / "results.jsonl"
         self.results_path.write_text("", encoding="utf-8")
 
-        self.hs_lib = paths.build_dir / "sky130_fd_sc_hs__ss_100C_1v60_synth.lib"
-        if not self.hs_lib.is_file():
-            raise SystemExit(f"缺少 {self.hs_lib}，请先运行 `uv run dpm-asic-flow synth` 准备 PDK 派生文件。")
-        self.areas = LibertyAreas(self.hs_lib)
-        self.synth_script = paths.synth_script_dir / "synth_macro.ys"
+        if target == "macro":
+            self.padframe = False
+            self.cell_prefix = "sky130_fd_sc_hs__"
+            library = paths.build_dir / "sky130_fd_sc_hs__ss_100C_1v60_synth.lib"
+            self.synth_script = paths.synth_script_dir / "synth_macro.ys"
+            self.netlist_marker = "build/asic/macro/phase_meter_synth.v"
+            eval_tcl: Path | None = paths.synth_script_dir / "abc_eval_macro.tcl"
+            setup_hint = "`uv run dpm-asic-flow synth`"
+        else:
+            self.padframe = os.environ.get("DPM_PADFRAME", "").strip() == "1"
+            self.cell_prefix = "sky130_fd_sc_hd__"
+            library = paths.build_dir / "sky130_fd_sc_hd__ss_100C_1v60_synth.lib"
+            self.synth_script = paths.synth_script_dir / ("synth_padframe.ys" if self.padframe else "synth.ys")
+            self.netlist_marker = "build/asic/synth/dpm_asic_synth.v"
+            eval_tcl = None
+            setup_hint = "`uv run dpm-asic-flow synth --padframe`" if self.padframe else "`uv run dpm-asic-flow synth`"
+            if self.padframe:
+                for required in (
+                    paths.build_dir / "sky130_fd_io_pads.lib",
+                    paths.build_dir / "padframe_power_blackboxes.v",
+                ):
+                    if not required.is_file():
+                        raise SystemExit(f"缺少 {required}，请先运行 {setup_hint} 准备 padframe 派生文件。")
+
+        if not library.is_file():
+            raise SystemExit(f"缺少 {library}，请先运行 {setup_hint} 准备 PDK 派生文件。")
+        self.areas = LibertyAreas(library)
         if not self.synth_script.is_file():
             raise SystemExit(f"缺少 {self.synth_script}")
-        self.eval_tcl = paths.synth_script_dir / "abc_eval_macro.tcl"
-        if not self.eval_tcl.is_file():
-            raise SystemExit(f"缺少 {self.eval_tcl}")
+        if eval_tcl is not None and not eval_tcl.is_file():
+            raise SystemExit(f"缺少 {eval_tcl}")
+        self.eval_tcl = eval_tcl
 
         self.cache: dict[str, EvalResult] = {}
         self.evaluated = 0
@@ -355,22 +404,33 @@ class AbcSearch:
                 return 124
         return completed.returncode
 
-    def _candidate_synth_script(self, key: str, netlist: Path) -> Path:
+    def _candidate_synth_script(self, name: str, netlist: Path) -> Path:
         text = self.synth_script.read_text(encoding="utf-8")
-        old = "build/asic/macro/phase_meter_synth.v"
+        old = self.netlist_marker
         count = text.count(old)
         if count != 1:
             raise SystemExit(f"{self.synth_script} 里应当恰有一处 {old}，实际 {count} 处")
-        path = self.logs_dir / f"{key}.ys"
+        path = self.logs_dir / f"{name}.ys"
         path.write_text(text.replace(old, netlist.as_posix()), encoding="utf-8")
         return path
 
+    def _synth_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        if self.target == "macro":
+            env.setdefault("DPM_DSP_FREQ_MHZ", "675")
+        else:
+            env["DPM_PADFRAME"] = "1" if self.padframe else "0"
+        return env
+
     def _run_yosys(self, candidate: Candidate, script_path: Path, netlist: Path, log_path: Path) -> int:
         yosys_script = self._candidate_synth_script(candidate.key(), netlist)
-        env = dict(os.environ)
-        env.setdefault("DPM_DSP_FREQ_MHZ", "675")
-        env["DPM_ABC_PASS"] = "abc_new"
-        env["DPM_ABC_SCRIPT"] = str(script_path.resolve())
+        env = self._synth_env()
+        if self.target == "macro":
+            env["DPM_ABC_PASS"] = "abc_new"
+            env["DPM_ABC_SCRIPT"] = str(script_path.resolve())
+        else:
+            env["DPM_TOP_ABC_PASS"] = "abc_new"
+            env["DPM_TOP_ABC_SCRIPT"] = str(script_path.resolve())
         return self._run(
             ["yosys", "-s", str(yosys_script)],
             cwd=self.paths.root,
@@ -380,6 +440,8 @@ class AbcSearch:
         )
 
     def _run_openroad(self, netlist: Path, log_path: Path) -> tuple[float, float]:
+        if self.eval_tcl is None:
+            raise SystemExit("当前搜索目标没有配置 OpenROAD 快速评估脚本")
         env = dict(os.environ)
         env["EVAL_NETLIST"] = str(netlist.resolve())
         env.setdefault("DPM_DSP_FREQ_MHZ", "675")
@@ -416,9 +478,9 @@ class AbcSearch:
                 text = yosys_log.read_text(encoding="utf-8", errors="replace")
                 tail = "\n".join(text.splitlines()[-12:])
                 raise RuntimeError(f"yosys 综合失败（退出码 {returncode}）：\n{tail}")
-            area_um2, cell_count = netlist_area(netlist, self.areas)
+            area_um2, cell_count = netlist_area(netlist, self.areas, self.cell_prefix)
             if cell_count == 0:
-                raise RuntimeError("综合网表里没有 HS 标准单元")
+                raise RuntimeError(f"综合网表里没有 {self.cell_prefix} 标准单元")
             wns_ns = None
             if self.metric == "place":
                 openroad_log.parent.mkdir(parents=True, exist_ok=True)
@@ -450,17 +512,15 @@ class AbcSearch:
         netlist = self.netlists_dir / "baseline.v"
         yosys_log = self.logs_dir / "baseline.yosys.log"
         openroad_log = self.logs_dir / "baseline.openroad.log"
-        text = self.synth_script.read_text(encoding="utf-8")
-        old = "build/asic/macro/phase_meter_synth.v"
-        if text.count(old) != 1:
-            raise SystemExit(f"{self.synth_script} 里应当恰有一处 {old}")
-        yosys_script = self.logs_dir / "baseline.ys"
-        yosys_script.write_text(text.replace(old, netlist.as_posix()), encoding="utf-8")
+        yosys_script = self._candidate_synth_script("baseline", netlist)
 
-        env = dict(os.environ)
-        env.setdefault("DPM_DSP_FREQ_MHZ", "675")
-        env.pop("DPM_ABC_SCRIPT", None)
-        env["DPM_ABC_PASS"] = "abc"
+        env = self._synth_env()
+        if self.target == "macro":
+            env.pop("DPM_ABC_SCRIPT", None)
+            env["DPM_ABC_PASS"] = "abc"
+        else:
+            env.pop("DPM_TOP_ABC_SCRIPT", None)
+            env["DPM_TOP_ABC_PASS"] = "abc"
         result = EvalResult(label="baseline", ok=False, netlist=netlist, yosys_log=yosys_log)
         try:
             returncode = self._run(
@@ -472,9 +532,9 @@ class AbcSearch:
             )
             if returncode != 0 or not netlist.is_file():
                 raise RuntimeError(f"基线 yosys 综合失败（退出码 {returncode}）")
-            area_um2, cell_count = netlist_area(netlist, self.areas)
+            area_um2, cell_count = netlist_area(netlist, self.areas, self.cell_prefix)
             if cell_count == 0:
-                raise RuntimeError("基线网表里没有 HS 标准单元")
+                raise RuntimeError(f"基线网表里没有 {self.cell_prefix} 标准单元")
             wns_ns = None
             if self.metric == "place":
                 area_um2, wns_ns = self._run_openroad(netlist, openroad_log)
@@ -641,22 +701,34 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def design_fingerprint(paths: RepoPaths) -> str:
+def design_fingerprint(paths: RepoPaths, target: str = "macro") -> str:
     """搜索输入（RTL + 综合/评估脚本）的指纹。
 
     搜索超参数相同但 RTL、映射脚本或评估脚本改变时，旧缓存可能已经不代表
     当前设计；把这些内容纳入缓存键，避免静默复用过期脚本。
     """
 
-    files: list[Path] = [
-        Path(__file__).resolve(),
-        paths.synth_script_dir / "synth_macro.ys",
-        paths.synth_script_dir / "macro_map.tcl",
-        paths.synth_script_dir / "abc_eval_macro.tcl",
-        paths.openroad_script_dir / "macro" / "config.tcl",
-        paths.synth_dir / "filelist_macro.f",
-    ]
-    filelist = paths.synth_dir / "filelist_macro.f"
+    if target == "macro":
+        files: list[Path] = [
+            Path(__file__).resolve(),
+            paths.synth_script_dir / "synth_macro.ys",
+            paths.synth_script_dir / "macro_map.tcl",
+            paths.synth_script_dir / "abc_eval_macro.tcl",
+            paths.openroad_script_dir / "macro" / "config.tcl",
+            paths.synth_dir / "filelist_macro.f",
+        ]
+        filelist = paths.synth_dir / "filelist_macro.f"
+    else:
+        files = [
+            Path(__file__).resolve(),
+            paths.synth_script_dir / "synth.ys",
+            paths.synth_script_dir / "synth_padframe.ys",
+            paths.synth_script_dir / "map.tcl",
+            paths.synth_script_dir / "check_libs.tcl",
+            paths.synth_script_dir / "abc.constr",
+            paths.synth_dir / "filelist.f",
+        ]
+        filelist = paths.synth_dir / "filelist.f"
     if filelist.is_file():
         for line in filelist.read_text(encoding="utf-8", errors="replace").splitlines():
             name = line.strip()
@@ -686,6 +758,7 @@ def search_hyperparameters(config: SearchConfig) -> dict[str, object]:
         candidate_scripts.append({"path": str(path), "sha256": _sha256_file(path)})
     return {
         "search_version": SEARCH_ALGORITHM_VERSION,
+        "target": config.target,
         "metric": config.metric,
         "iters": config.iters,
         "seed": config.seed,
@@ -710,13 +783,18 @@ def _env_float(name: str, default: float) -> float:
 def search_context(paths: RepoPaths, config: SearchConfig) -> dict[str, object]:
     """影响候选评估、但不属于搜索算法本身的上下文。"""
 
+    if config.target == "top":
+        return {
+            "padframe": os.environ.get("DPM_PADFRAME", "").strip() == "1",
+            "design_fingerprint": design_fingerprint(paths, "top"),
+        }
     return {
         "dsp_freq_mhz": _env_float("DPM_DSP_FREQ_MHZ", 675.0),
         "clock_uncertainty_ns": _env_float("DPM_CLOCK_UNCERTAINTY", 0.25),
         "macro_utilization": _env_float("DPM_MACRO_UTILIZATION", 60.0),
         "macro_density": _env_float("DPM_MACRO_DENSITY", 0.58),
         "macro_abc_target_scale": _env_float("DPM_MACRO_ABC_TARGET_SCALE", 1.7),
-        "design_fingerprint": design_fingerprint(paths),
+        "design_fingerprint": design_fingerprint(paths, "macro"),
     }
 
 
@@ -770,6 +848,7 @@ def check_search_cache(paths: RepoPaths, run_dir: Path, config: SearchConfig) ->
 def format_search_hyperparameters(metadata: dict[str, Any]) -> str:
     hp = metadata.get("hyperparameters") or {}
     keys = (
+        "target",
         "metric",
         "iters",
         "seed",
@@ -793,16 +872,20 @@ def format_search_hyperparameters(metadata: dict[str, Any]) -> str:
 def report_search_cache_hit(run_dir: Path, metadata: dict[str, Any], *, force_hint: str = "--force-abc-search") -> None:
     best = metadata.get("best") or {}
     baseline = metadata.get("baseline") or {}
+
+    def format_wns(value: Any) -> str:
+        return "n/a" if value is None else f"{value}ns"
+
     print("==> ABC 脚本搜索：命中缓存，跳过搜索", flush=True)
     print(f"    脚本    ：{run_dir / SCRIPT_FILENAME}", flush=True)
     print(f"    超参数  ：{format_search_hyperparameters(metadata)}", flush=True)
     print(
-        f"    结果    ：面积 {best.get('area_um2')}um²，WNS {best.get('wns_ns')}ns，score {best.get('score')}",
+        f"    结果    ：面积 {best.get('area_um2')}um²，WNS {format_wns(best.get('wns_ns'))}，score {best.get('score')}",
         flush=True,
     )
     if baseline and baseline.get("ok") and baseline.get("area_um2") is not None:
         print(
-            f"    基线    ：面积 {baseline.get('area_um2')}um²，WNS {baseline.get('wns_ns')}ns，score {baseline.get('score')}",
+            f"    基线    ：面积 {baseline.get('area_um2')}um²，WNS {format_wns(baseline.get('wns_ns'))}，score {baseline.get('score')}",
             flush=True,
         )
     print(f"    生成时间：{metadata.get('created_at', '未知')}", flush=True)
@@ -817,12 +900,13 @@ def run_search(paths: RepoPaths, run_dir: Path, config: SearchConfig, *, verbose
     run_dir.mkdir(parents=True, exist_ok=True)
     if shutil.which("yosys") is None:
         raise SystemExit("缺少工具：yosys")
-    if shutil.which("openroad") is None:
+    if config.metric == "place" and shutil.which("openroad") is None:
         raise SystemExit("缺少工具：openroad")
 
     search = AbcSearch(
         paths,
         run_dir,
+        target=config.target,
         metric=config.metric,
         area_weight=config.area_weight,
         target_wns_ns=config.target_wns,
@@ -831,7 +915,7 @@ def run_search(paths: RepoPaths, run_dir: Path, config: SearchConfig, *, verbose
         verbose=verbose,
     )
     print(
-        f"==> ABC 脚本搜索：metric={config.metric}，iters={config.iters}，seed={config.seed}，输出 {run_dir}",
+        f"==> ABC 脚本搜索：target={config.target}，metric={config.metric}，" f"iters={config.iters}，seed={config.seed}，输出 {run_dir}",
         flush=True,
     )
 
@@ -936,13 +1020,24 @@ def ensure_search_result(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dpm-asic-abc-search",
-        description="搜索 PhaseMeter 硬宏的 ABC（GIA）脚本，目标为 PPA",
+        description="搜索 PhaseMeter 硬宏或顶层 HD 模块的 ABC（GIA）脚本",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--repo-root", type=Path, help="仓库根目录；省略时自动查找")
-    parser.add_argument("--run-dir", type=Path, help="搜索产物目录；默认 build/asic/abc_search")
+    parser.add_argument(
+        "--target",
+        choices=SEARCH_TARGETS,
+        default="macro",
+        help="搜索目标：macro（HS 硬宏，默认 build/asic/abc_search）或 top（HD 顶层，默认 build/asic/abc_search_top）",
+    )
+    parser.add_argument("--run-dir", type=Path, help="搜索产物目录；省略时按 target 选择默认缓存目录")
     parser.add_argument("--force", action="store_true", help="忽略缓存元数据，强制重新搜索")
-    parser.add_argument("--metric", choices=("place", "synth"), default="place", help="候选评估指标：布局后 WNS+面积，或只综合面积")
+    parser.add_argument(
+        "--metric",
+        choices=("place", "synth"),
+        default=None,
+        help="候选评估指标：布局后 WNS+面积，或只综合面积（macro 默认 place，top 固定 synth）",
+    )
     parser.add_argument("--iters", type=int, default=40, help="退火迭代次数（0 表示只评估种子）")
     parser.add_argument("--seed", type=int, default=1, help="随机种子")
     parser.add_argument("--initial-ops", type=int, default=3, help="随机种子的操作数")
@@ -971,9 +1066,15 @@ def _load_candidate_script(path: Path) -> Candidate:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     paths = RepoPaths(find_repo_root(args.repo_root))
-    run_dir = (args.run_dir or (paths.build_dir / "abc_search")).expanduser().resolve()
+    if args.run_dir is None:
+        run_dir = paths.build_dir / ("abc_search" if args.target == "macro" else TOP_SEARCH_DIRNAME)
+    else:
+        run_dir = args.run_dir
+    run_dir = run_dir.expanduser().resolve()
+    metric = args.metric or ("place" if args.target == "macro" else "synth")
     config = SearchConfig(
-        metric=args.metric,
+        target=args.target,
+        metric=metric,
         iters=args.iters,
         seed=args.seed,
         initial_ops=args.initial_ops,

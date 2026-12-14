@@ -68,6 +68,21 @@ def test_parse_liberty_areas_and_netlist(tmp_path: Path) -> None:
     assert count == 3
     assert total == pytest.approx(12.5)
 
+    hd_netlist = tmp_path / "hd_netlist.v"
+    hd_netlist.write_text(
+        "module top();\n"
+        "  sky130_fd_sc_hd__inv_1 u0 (.A(a), .Y(b));\n"
+        "  sky130_fd_sc_hs__inv_1 u1 (.A(a), .Y(c));\n"
+        "  PhaseMeter u2 ();\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    hd_areas = LibertyAreas(liberty)
+    hd_areas._areas["sky130_fd_sc_hd__inv_1"] = 2.0
+    hd_total, hd_count = netlist_area(hd_netlist, hd_areas, "sky130_fd_sc_hd__")
+    assert hd_count == 1
+    assert hd_total == pytest.approx(2.0)
+
 
 def test_parse_liberty_areas_ignores_cells_without_area() -> None:
     areas = parse_liberty_areas('cell ("a") { pin (A) { } } cell ("b") { area : 2; }')
@@ -114,12 +129,17 @@ def test_load_candidate_script_strips_tail(tmp_path: Path) -> None:
 
 def test_cli_parser_defaults() -> None:
     args = build_parser().parse_args([])
-    assert args.metric == "place"
+    assert args.target == "macro"
+    assert args.metric is None
     assert args.iters == 40
     assert args.area_weight == pytest.approx(1e-4)
     assert args.target_wns == pytest.approx(0.1)
     assert args.no_baseline is False
     assert args.force is False
+
+    top_args = build_parser().parse_args(["--target", "top"])
+    assert top_args.target == "top"
+    assert top_args.metric is None
 
 
 def _write_fake_cache(run_dir: Path, paths: RepoPaths, config: SearchConfig) -> dict[str, object]:
@@ -212,13 +232,57 @@ def test_search_config_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert config.iters == 9
     assert config.seed == 4
     assert config.candidate_scripts == (str(seed),)
+    assert config.target == "macro"
+
+
+def test_search_config_from_env_top(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = tmp_path / "seed.abc"
+    seed.write_text("&st\n", encoding="utf-8")
+    for name in (
+        "DPM_TOP_ABC_SEARCH_METRIC",
+        "DPM_TOP_ABC_SEARCH_ITERS",
+        "DPM_TOP_ABC_SEARCH_SEED",
+        "DPM_TOP_ABC_SEARCH_CANDIDATE_SCRIPTS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DPM_TOP_ABC_SEARCH_ITERS", "9")
+    monkeypatch.setenv("DPM_TOP_ABC_SEARCH_SEED", "4")
+    monkeypatch.setenv("DPM_TOP_ABC_SEARCH_CANDIDATE_SCRIPTS", str(seed))
+    config = SearchConfig.from_env("top")
+    assert config.target == "top"
+    assert config.metric == "synth"
+    assert config.iters == 9
+    assert config.seed == 4
+    assert config.candidate_scripts == (str(seed),)
 
 
 def test_search_config_validation(tmp_path: Path) -> None:
     SearchConfig().validate()
+    SearchConfig(target="top", metric="synth").validate()
     with pytest.raises(AssertionError, match="metric"):
         SearchConfig(metric="bad").validate()
+    with pytest.raises(AssertionError, match="metric=synth"):
+        SearchConfig(target="top", metric="place").validate()
+    with pytest.raises(AssertionError, match="target"):
+        SearchConfig(target="bad").validate()
     with pytest.raises(AssertionError, match="temperature"):
         SearchConfig(temperature=0.0).validate()
     with pytest.raises(AssertionError, match="种子脚本不存在"):
         SearchConfig(candidate_scripts=(str(tmp_path / "missing.abc"),)).validate()
+
+
+def test_search_cache_separates_macro_and_top(tmp_path: Path) -> None:
+    paths = RepoPaths(tmp_path / "repo")
+    run_dir = tmp_path / "cache"
+    macro_config = SearchConfig(iters=2)
+    top_config = SearchConfig(target="top", metric="synth", iters=2)
+    assert search_hyperparameters(macro_config)["target"] == "macro"
+    assert search_hyperparameters(top_config)["target"] == "top"
+    assert search_context(paths, top_config)["padframe"] is False
+
+    metadata = _write_fake_cache(run_dir, paths, top_config)
+    hit = check_search_cache(paths, run_dir, top_config)
+    assert hit.hit and hit.metadata == metadata
+    mismatch = check_search_cache(paths, run_dir, macro_config)
+    assert not mismatch.hit
+    assert "hyperparameters.target" in mismatch.reason
