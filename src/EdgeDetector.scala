@@ -1,6 +1,7 @@
 package DigitalPhaseMeter
 
 import chisel3.*
+import chisel3.experimental.noPrefix
 
 /** 边沿类型 */
 enum EdgeType { case Rising, Falling, Both }
@@ -19,7 +20,7 @@ class EdgeDetector(val n: Int = 3, val edgeType: EdgeType = EdgeType.Rising)(usi
     val io = IO(new Bundle:
         val in = Input(Bool())
         val trigger = Output(Bool()))
-    private val pipeline = MyShiftRegisters(io.in, n)
+    private val pipeline = noPrefix { MyShiftRegisters(io.in, n) }
     io.trigger := (edgeType match
         case EdgeType.Rising  => !pipeline.last && pipeline.init.last
         case EdgeType.Falling => pipeline.last && !pipeline.init.last
