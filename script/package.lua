@@ -66,7 +66,7 @@ package("verilator_utils", function ()
     set_homepage("https://github.com/24bit-xjkp/verilator_utils")
     set_description("基于Verilator和Doctest的RTL测试框架")
     add_urls("https://github.com/24bit-xjkp/verilator_utils.git")
-    add_deps("doctest_module[main=n]", "verilator >=5.050", "cpptrace")
+    add_deps("verilator >=5.050", "cpptrace")
     add_configs("main", { description = "启用main函数支持", default = true, type = "boolean" })
     add_configs("fst", { description = "启用FST波形记录支持", default = true, type = "boolean" })
     add_configs("std_harden", { description = "启用C++标准库硬化支持", default = true, type = "boolean" })
@@ -88,6 +88,7 @@ package("verilator_utils", function ()
         if package:config("fst") then
             package:add("deps", "zlib", "lz4")
         end
+        package:add("deps", "doctest_module", { configs = { shared = package:config("shared"), main = false } })
     end)
 
     on_install(function (package)
