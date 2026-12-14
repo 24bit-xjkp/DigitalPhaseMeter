@@ -134,12 +134,14 @@ proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
     set top_center [expr {([::tcl::mathfunc::min {*}$top_centers] + [::tcl::mathfunc::max {*}$top_centers]) / 2.0}]
     set top_base [expr {round($top_center - $top_span / 2.0)}]
 
-    # 顶边 met2 pin 要避开 HS PDN 的 met4 条带：条带与顶行 followpin 之间的
-    # via stack 会落到 met2，若与信号 pin 重叠就会短路（宏 footprint 改变后
-    # 条带相位随之变化，不能依赖固定偏移）。条带位置与 macro/pdn.tcl 的
-    # met4 设置一致（offset 13.57um，VDD/VSS 交替，间距 13.57um）。只移动
-    # 真正冲突的 pin 到同网格上最近的空槽位，其余 pin 保持原位置，尽量不
-    # 改变宏与顶层 RMP 的引脚对齐关系。
+    # 顶边 met2 pin 要避开 HS PDN 的 met4/met5 条带与 via stack：条带与顶行
+    # followpin 之间的 via stack 会生成 met2 的 DRCFILL（以条带中心为中点、
+    # 沿 x 长 1.54um，即半长 0.77um），若与信号 pin 相交就会与电源/地短路，
+    # 间距不足 0.14um 则触发 m2.2（宏 footprint 改变后条带相位随之变化，不能
+    # 依赖固定偏移）。条带位置与 macro/pdn.tcl 的 met4 设置一致（offset
+    # 13.57um，VDD/VSS 交替，间距 13.57um）。只移动真正冲突的 pin 到同网格
+    # 上最近的空槽位，其余 pin 保持原位置，尽量不改变宏与顶层 RMP 的引脚
+    # 对齐关系。
     # 顶边 pin 只有在伸进 core（yMin < coreYMax）时才可能碰到顶行电源
     # followpin 的 via stack；core 高度有余量时 pin 完全在 core 上方，保持
     # 原始等距位置，避免无谓地改动顶层 RMP 的对齐点。
@@ -153,8 +155,10 @@ proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
     } else {
         set pdn_offset 13570
         set pdn_pitch 13570
-        set pdn_keepout 800
         set top_pin_half [expr {$pin_size / 2}]
+        # 与 DRCFILL 的半长 770、pin 半宽 370、m2 最小间距 140 相加，再留 20
+        # 余量；只按 met4 条带半宽 800 判断会漏掉这些靠近条带的 pin。
+        set pdn_keepout [expr {770 + $top_pin_half + 140 + 20}]
         set die_xmin [$die xMin]
         set die_xmax [$die xMax]
         set top_slots {}

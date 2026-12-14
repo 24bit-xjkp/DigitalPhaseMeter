@@ -271,7 +271,7 @@ Chisel 生成的 `DigitalPhaseMeterPadFrame` 与 core 由 Yosys 一起综合，�
 `repair_tie_fanout` 接成 tie cell；可完整跑到
 详细布线与 GDS；纯 HD 版 die 667.5 x 726um。`--padframe --phasedet-macro` 还能把
 675MHz 的 PhaseMeter HS 硬宏摆进 padframe core（die 694.8 x 726um）；两种 padframe
-都 LVS match，KLayout DRC 仅剩 8 条 OVTV2 pad 单元内部 m1.3ab（集成部分 0），见
+都 LVS match，KLayout DRC 为 0（OVTV2 pad 内部 m1.3ab 与宏 pin/PDN 均已在流程中修正），见
 [`asic/README.md`](asic/README.md#padframe-模式padframe实验)。产物在 `build/asic/`。查看最终 GDS：
 
 ```bash

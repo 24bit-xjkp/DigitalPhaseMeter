@@ -511,7 +511,8 @@ def _merge_cells_lef(cell_dir: Path, dst: Path, header: str = "") -> int:
 
     blocks: list[str] = []
     for path in cell_lefs:
-        _, block = macro_block(path)
+        name, block = macro_block(path)
+        block = _patch_cell_lef(name, block)
         blocks.append(block)
 
     with dst.open("w") as stream:
@@ -522,6 +523,28 @@ def _merge_cells_lef(cell_dir: Path, dst: Path, header: str = "") -> int:
         stream.write("\n".join(blocks))
         stream.write("\nEND LIBRARY\n")
     return len(blocks)
+
+
+def _patch_cell_lef(name: str, block: str) -> str:
+    """修正已知的 PDK 单元 LEF/GDS 不一致。
+
+    sky130_fd_sc_hs__dfrtp_1 的 CLK 引脚在 LEF 里是完整矩形
+    (1.795..2.275, 1.310..1.775)，但 GDS 实际是 L 形：左上角
+    (1.795..2.045, 1.640..1.780) 没有 li1（给内部 li1 留间距）。如果
+    OpenROAD 按完整矩形在缺口处放 L1M1 via，via 的 li1 焊盘会伸进缺口，
+    与单元内部 li1 产生 li.3。这里把 LEF 的 CLK 引脚改成与 GDS 一致的
+    两块矩形，pin access 就会落在真实引脚金属内。
+    """
+
+    if name != "sky130_fd_sc_hs__dfrtp_1":
+        return block
+    old = """      LAYER li1 ;
+        RECT 1.795000 1.310000 2.275000 1.775000 ;
+        RECT 2.045000 1.775000 2.275000 1.780000 ;"""
+    new = """      LAYER li1 ;
+        RECT 1.795000 1.310000 2.275000 1.640000 ;
+        RECT 2.045000 1.640000 2.275000 1.780000 ;"""
+    return block.replace(old, new, 1)
 
 
 def _prepare_hd(

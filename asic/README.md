@@ -16,7 +16,7 @@ sky130 的 **routed DEF / ODB**，并可选用 KLayout 合并出 GDS。它是与
 * **675MHz + 四边 padframe**：`uv run dpm-asic-flow all --padframe`。
   在 675MHz 宏流程外面再套一层 `--padframe` 的四边 pad 环，PhaseMeter 宏由
   RTLMP 摆进 padframe 的 core，宏电源经 macro PDN grid 接到 `VDDC`/`VSS`。
-  die 692.4 x 726um，KLayout DRC 8 条（全部是 OVTV2 pad 内部 m1.3ab）、LVS match。
+  die 686.6 x 726um，KLayout DRC 0、LVS match。
   细节与结果见「Padframe 模式」。
 
 PhaseMeter 固定做成独立的 sky130 HS hard macro，顶层保持 HD，通过 macro LEF 抽象与
@@ -497,10 +497,11 @@ ss setup WNS 比 `abc_new` 默认脚本略降，但在 50MHz 时钟下仍保持
 `top_search_06_report.log`）。
 
 宏 footprint 变小后，顶边 met2 信号 pin 会与 HS PDN met4 条带在顶行的 via
-stack 重合（在 106.74um 的宏上表现为 2 条 met2 short）。`macro/01_floorplan.tcl`
-的 `macro_align_topright_pins` 现在按 `pdn.tcl` 的条带相位，只把冲突的顶边
-pin 移到同网格最近的空槽位，其余 pin 和 HD 轨道偏移保持不变；修复后 675MHz
-宏的 DRC 为 0。详见“宏 pin 与 PDN 条带的避让”。
+stack 重合，并与 via stack 生成的 met2 DRCFILL 相交或间距不足（106.74um 宏上
+表现为多处 met2 short 和 1 条 m2.2）。`macro/01_floorplan.tcl` 的
+`macro_align_topright_pins` 现在按 `pdn.tcl` 的条带相位和 DRCFILL 尺寸取
+1.30um keepout，只把冲突的顶边 pin 移到同网格最近的空槽位，其余 pin 和 HD
+轨道偏移保持不变；修复后 675MHz 宏的 DRC 为 0。详见“宏 pin 与 PDN 条带的避让”。
 
 > 说明：`abc_new` 是 Yosys 的实验特性，会打印 “Feature 'abc_new' is
 > experimental” 警告；它已经通过宏综合的库自检（无 HD 单元、无未映射
@@ -575,16 +576,19 @@ floorplan/place/CTS/route 与 LEF/Liberty/GDS 导出；单独跑 `place`/`cts`/.
 宏的 HS PDN 在 core 顶部有 met1 followpin，met4 条带通过 via stack 落到顶行
 met1。`macro/pdn.tcl` 的 met4 条带按 13.57um 间距从 13.57um 相位开始（VDD/VSS
 交替），而顶边 met2 信号 pin 按 1.38um 间距排布；宏 footprint 改变后两者的
-相对相位会变化。当某个 pin 正好压到条带的 via stack 时，会在 met2 上形成
-short（675MHz / 宏 footprint 106.74um 时出现过 2 条）。
+相对相位会变化。via stack 会在 met2 上生成以条带中心为中点、沿 x 半长 0.77um
+的 DRCFILL；pin 半宽 0.37um，与 DRCFILL 的最小 m2 间距 0.14um，因此 keepout
+至少需要 0.77 + 0.37 + 0.14 = 1.28um，否则会出现短路（重叠）或 `m2.2`
+（间距不足）。旧实现只按 met4 条带半宽 0.8um 判断，漏掉了靠近条带的 pin。
 
 `macro/01_floorplan.tcl` 的 `macro_align_topright_pins` 先检查顶边 pin 是否
 伸进 core；core 高度有余量时（基线 111.275um 宏）pin 完全在 core 上方，保持
 原等距位置不动。只有当 pin 伸进 core 时，才按 `pdn.tcl` 的条带相位检查每个
-pin 槽位（含 via 宽度与间距的 0.8um keepout），只把冲突的 pin 移到同一条
-1.38um 网格上最近的空槽位；未冲突的 pin 保持原位置，因此所有顶边 pin 仍共享
-同一个 HD met2 轨道偏移，RMP 的逐 pin 对齐检查不变。当前 675MHz 宏
-（106.74um）移动了 3 个 pin，宏详细布线 DRC 为 0。
+pin 槽位；keepout 取 1.30um（覆盖 0.77um DRCFILL 半长、0.37um pin 半宽、
+0.14um m2 最小间距并留 0.02um 余量），同时覆盖短路与间距不足。只把冲突的
+pin 移到同一条 1.38um 网格上最近的空槽位；未冲突的 pin 保持原位置，因此所有
+顶边 pin 仍共享同一个 HD met2 轨道偏移，RMP 的逐 pin 对齐检查不变。当前
+675MHz 宏（106.74um）移动了 5 个 pin，宏详细布线 DRC 为 0。
 
 * 宏的 LEF 抽象用 `write_abstract_lef -bloat_factor 0`：默认 bloat 会把 met2 的
   边界区域合并成几乎实心的 OBS，顶层 DRT 在宏引脚上找不到 access point
@@ -831,8 +835,8 @@ uv run dpm-asic-flow gds --padframe
 * **四边排布**：南/北两行水平居中，东/西两列竖直居中；南/北行两端各留
   `PAD_ROW_MARGIN=4um`，东/西列第一/最后一个 pad 离南/北行
   `PAD_CORNER_GAP=20um`。pad 之间统一 6um。当前 675MHz 宏 + pad 环的 die
-  **692.4 x 726.0um**（约 **0.503mm²**），core **212.4 x 246.0um**（约
-  51.8% 利用率）。
+  **686.6 x 726.0um**（约 **0.498mm²**），core **206.6 x 246.0um**（约
+  50.4% 利用率）。
 * **6um 间距不是余量而是 DRC 下限**：OVTV2 pad 的 GDS 在 LEF 边界外还伸出
   约 1.46um（nwell/hvi/nsdm/met5），140um 间距（abut）时这些图形只剩
   0.3um 间隔，触发 `hvi.2a`（0.7um）、`nwell.2a`（1.27um）、`nsdm.1`
@@ -877,7 +881,17 @@ uv run dpm-asic-flow gds --padframe
   收成 pad 朝 core 侧边界处 1um 高的 patch。TIE 脚必须一起收：保留原生长条
   会把 VDDIO 域的局部 net 引到 pad 边缘的 GRT keepout 里，`04_grt.tcl` 的
   `global_route -end_incremental` 报 GRT-0116。patch 完全落在真实 GDS 金属
-  内；GDS、KLayout DRC 和 LVS 继续用 PDK 原始 LEF/GDS。
+  内；P&R 用派生 LEF，LVS 用 PDK 的 `.magic.lef` 抽象。GDS 合并时另外修正
+  OVTV2 pad 子单元自带的 m1.3ab（见下一条）。
+* **OVTV2 pad 内部 m1.3ab 修正**：PDK GDS 的
+  `sky130_fd_io__gpio_ovtv2_pdpredrvr_strong_i2c_fix_leak_fix` 子单元里，竖向
+  m1 窄条右边缘 (34.005um) 与宽 m1 台阶边缘 (34.205um) 只隔 0.2um，小于
+  `m1.3ab` 的 0.28um 要求；窄条上的 via 又要求 0.085um 的 m1 包围，单纯收窄
+  会触发 `via.4a`/`via.5a`。`07_gds.py` 的 `fix_pad_cell_m1_spacing`
+  （`dpm-asic-flow gds --padframe` 传入 `--fix-pad-m1-spacing`）在合并 GDS
+  时把窄条右边缘收到 33.900um、宽 m1 矩形顶边降到 22.025um，并去掉宽 m1
+  多边形的 (34.205,22.065) 顶点；连接关系与 via/mcon 包围不变。四个旋转方向
+  共用同一个子单元，一处修正即可清零，不需要 waiver。
 * `asic/openroad/check_pins.py --padframe` 检查 14 个 pad 都贴在 die 的
   某条边上（`--pad-side any`），并检查 11 个顶层 `p_*` pin 都在 die 内。
 
@@ -894,7 +908,7 @@ uv run dpm-asic-flow gds --padframe
   `synth_macro.ys` 用 HS 库单独综合。`map.tcl` 的顶层选择改成 `$top_design`，
   普通顶层与 `DigitalPhaseMeterPadFrame` 都适用。
 * **布局/电源**：`padframe_floorplan` 建四边 pad 环和 core 后，`macro_top_place`
-  用 RTLMP 把 106.3 x 106.3um 的宏摆进 core（默认 channel 8um，避开 core
+  用 RTLMP 把 106.7 x 106.7um 的宏摆进 core（默认 channel 8um，避开 core
   边界外侧的 VDDC/VSS ring），`pdn.tcl` 的 macro grid 用 met4/met5 把宏电源
   接到 `VDDC`/`VSS`。`padframe_first_met4_stripe` 只选贯穿 core 的标准 met4
   stripe，避免 ring→grid 桥从 core 底部穿过宏；VDDC 的 met3 strap 偏移改成
@@ -906,24 +920,24 @@ uv run dpm-asic-flow gds --padframe
 
 本机实测（`all --padframe`，OpenROAD 26Q4 / sky130 HD+HS）：
 
-* floorplan：die **692.4 x 726.0um**（约 **0.503mm²**），core **212.4 x 246.0um**
-  （floorplan 利用率 51.8%）；宏 LOCKED 于 (244.6,246.6)-(350.8,352.9)um，
+* floorplan：die **686.6 x 726.0um**（约 **0.498mm²**），core **206.6 x 246.0um**
+  （floorplan 利用率 50.4%）；宏 LOCKED 于 (244.6,246.6)-(351.3,353.4)um，
   72/72 个信号 pin 对齐顶层 HD 轨道；`check_pins.py --padframe` 通过。
-* 面积：标准单元/物理单元后设计面积 **29585um²**（最终报告 58%）；
+* 面积：标准单元/物理单元后设计面积 **29273um²**（最终报告 59%）；
   `repair_tie_fanout` 最终拆成 **230** 个 tie cell（186 + 44）。
-* 宏 block（675MHz）：ss setup/hold **+0.110/+0.177ns**、tt
-  **+0.628/+0.064ns**、ff **+0.822/+0.023ns**；宏 DRT DRC 0。
-* 顶层（50MHz 为主）：ss **+10.659/+0.519ns**、tt **+13.028/+0.190ns**、ff
-  **+13.529/+0.092ns**；`dspClock` 在顶层只出现在跨域 `max_delay` 路径上，
+* 宏 block（675MHz）：ss setup/hold **+0.137/+0.178ns**、tt
+  **+0.630/+0.068ns**、ff **+0.819/+0.021ns**；宏 DRT DRC 0。
+* 顶层（50MHz 为主）：ss **+11.833/+0.294ns**、tt **+13.068/+0.177ns**、ff
+  **+13.553/+0.068ns**；`dspClock` 在顶层只出现在跨域 `max_delay` 路径上，
   675MHz 的寄存器到寄存器路径在宏 block 内签核（ETM 只提供接口弧）。
 * DRT DRC **0**、天线 **0**；`check_power_grid` 通过（core-only 口径，删 pad 后）。
-* 功耗：顶层 ss/tt/ff **0.417/0.517/0.659mW**（不含宏）；宏 block
-  **9.42/11.2/18.2mW**。
-* 签核（`dpm-asic-signoff --design padframe`）：KLayout DRC **8 条**、
-  LVS **match**、IR/EM core-only；具体器件/压降数字来自上一轮 footprint 的
-  签核快照，当前宏面积变化后建议复跑 signoff。
-* GDS：`build/asic/openroad/dpm_asic.gds`（32.7MB），顶层
-  `DigitalPhaseMeterPadFrame`，bbox 约 **693.2 x 726.8um**，宏单元
+* 功耗：顶层 ss/tt/ff **0.432/0.535/0.681mW**（不含宏）；宏 block
+  **9.27/10.8/18.0mW**。
+* 签核（`dpm-asic-signoff --design padframe`）：KLayout DRC **0**、LVS **match**
+  （devices 1571/1571，nets 1953/1953）、IR/EM core-only（VDDC 0.0111mV /
+  VSS 0.0152mV，psm 功耗 0.225mW，EM 最大分段电流 12.9uA）。
+* GDS：`build/asic/openroad/dpm_asic.gds`（32.6MB），顶层
+  `DigitalPhaseMeterPadFrame`，bbox 约 **687.4 x 726.8um**，宏单元
   `PhaseMeter` 以真实版图例化。
 
 限制/口径：
@@ -940,13 +954,6 @@ uv run dpm-asic-flow gds --padframe
 
 ### 已知限制（padframe）
 
-* **KLayout DRC 仍有 8 条 pad 单元内部规则**：全部是
-  `sky130_fd_io__gpio_ovtv2_pdpredrvr_strong_i2c_fix_leak_fix` 子单元里的
-  `m1.3ab`（两条 0.2um 的 m1 缝隙，4 个旋转方向各 2 条）。这个子单元是
-  PDK OVTV2 pad 自带的：单独放一个 pad（无邻居）跑同一份
-  `sky130A_mr.drc` 也会报同样的 2 条。四边环本身、pad 间 6um 边界、
-  电源 bus/strap/ring、core 标准单元区都是 0 条；不能再靠改间距/补 FEOL
-  patch 消除，需要修 PDK pad GDS 或加 pad-aware waiver。
 * **PSM 只签核 core PDN**：`05_drt` 的 padframe 自检在内存里删掉 pad 实例，
   用 `-floorplanning` 只检查 core ring/stripe/pad strap；这与 signoff 的
   `dpm-asic-signoff --design padframe` 口径一致（signoff 也会删 pad）。
@@ -971,7 +978,7 @@ uv run dpm-asic-flow gds --padframe
 
 最终版图在 `build/asic/openroad/dpm_asic.gds`，顶层单元是
 `DigitalPhaseMeterTop`（padframe 为 `DigitalPhaseMeterPadFrame`），1nm 数据库单位；
-非 padframe 顶层 die 为 `204um` 见方；padframe 顶层约 `692.4 x 726um`。用 KLayout 打开并加载与 GDS 同时生成的
+非 padframe 顶层 die 为 `204um` 见方；padframe 顶层约 `686.6 x 726um`。用 KLayout 打开并加载与 GDS 同时生成的
 图层配置：
 
 ```bash
@@ -1054,9 +1061,8 @@ label/pin，`44` 多为 cut 或 implant，具体见下表（名称与含义取�
   单元外框、LEF obstruction/fill 等辅助层不写；DEF 的 placement blockage 会以
   `14:0` 留在 GDS 里（查看配置里名为 `placement.blockage`，默认隐藏）。
 * 这个 GDS 可用 `uv run dpm-asic-signoff --design padframe` 跑 KLayout sky130
-  deck（FEOL/BEOL/offgrid 全开）。注意 `sky130_fd_io` pad 单元内部会在该 deck
-  下报出大量 FEOL/BEOL 违例；整片 GDS 的 DRC 计数不能直接当作 core 的 DRC
-  结果，详见「签核分析」。
+  deck（FEOL/BEOL/offgrid 全开）。padframe 的 magic DRC 会跳过 `sky130_fd_io`
+  pad 单元，layout DRC 以 KLayout 结果为准，详见「签核分析」。
 
 ## 约束与时钟
 
@@ -1254,22 +1260,21 @@ footprint 已缩到 106.3um，签核需要复跑。
 | psm 建模功耗 / `report_power` ff | 10.6mW / 18.8mW | 0.285mW / 0.769mW |
 | EM 最大分段电流 VDD / VSS | 0.757mA / 0.457mA | 0.0184mA / 0.0185mA |
 
-padframe 当前快照（675MHz 宏 + 四边 pad 环，`--design padframe`，ff corner；
-core `VDDC=1.8V`，IO `VDDIO=3.3V`；几何/面积来自本轮 692.4um die，LVS/IR/EM
-数字沿用上一轮 108.4um 宏 footprint 的签核快照，宏面积变化后建议复跑）：
+padframe 当前签核（675MHz 宏 + 四边 pad 环，`--design padframe`，ff corner；
+core `VDDC=1.8V`，IO `VDDIO=3.3V`；几何/面积与 LVS/IR/EM 均来自本轮
+686.6um die 的产物）：
 
 | 项目 | 结果 | 说明 |
 | ---- | ---- | ---- |
-| die / core | **692.4 x 726.0um / 212.4 x 246.0um** | 四边 pad 环 + 106.3um PhaseMeter 宏；约 0.503mm² |
-| KLayout DRC | **8 条** | 全部是 `sky130_fd_io__top_gpio_ovtv2` 内部 predriver 子单元的 `m1.3ab`（4 个旋转方向各 2 条）；宏边界、pad 间 6um 边界、电源 bus/strap/ring、core 标准单元区都是 0 条 |
+| die / core | **686.6 x 726.0um / 206.6 x 246.0um** | 四边 pad 环 + 106.7um PhaseMeter 宏；约 0.498mm² |
+| KLayout DRC | **0 条** | OVTV2 pad 内部 predriver 的 `m1.3ab`（`07_gds.py --fix-pad-m1-spacing`）与宏顶边 pin/PDN 的 `m2.2`（`macro/01_floorplan.tcl` keepout）均已修复；宏边界、pad 间 6um 边界、电源 bus/strap/ring、core 标准单元区均为 0 |
 | magic DRC | 跳过 | pad 单元含 sky130A magic tech 不覆盖的高压器件层；强制跑会把 pad 内部判成数万条单元级违例 |
-| LVS | **match**（devices 1766/1766，nets 2181/2181） | 顶层连线唯一匹配；宏按 LEF blackbox；控制脚由 tie cell 连接，pad 电源脚按 DEF `SPECIALNETS` 归到 `VDDIO`/`VDDC`/`VSS` |
-| IR / EM | core-only：VDDC 0.0144mV / VSS 0.0105mV，psm 功耗 0.223mW | 内存里删掉 14 个 pad 实例；宏电流不在顶层 PSM 模型里；EM 最大分段电流 11.5uA |
+| LVS | **match**（devices 1571/1571，nets 1953/1953） | 顶层连线唯一匹配；宏按 LEF blackbox；控制脚由 tie cell 连接，pad 电源脚按 DEF `SPECIALNETS` 归到 `VDDIO`/`VDDC`/`VSS` |
+| IR / EM | core-only：VDDC 0.0111mV / VSS 0.0152mV，psm 功耗 0.225mW | 内存里删掉 14 个 pad 实例；宏电流不在顶层 PSM 模型里；EM 最大分段电流 12.9uA |
 
-padframe 的 LVS 已收敛，DRT DRC/天线都是 0；KLayout 只剩 8 条 PDK pad
-单元内部 `m1.3ab`，不能再靠改间距消除（140um abut 时有 75 条 pad 间边界
-规则，6um 间距后全部清零）。因此 padframe 仍不能与 `macro675` 的“DRC/LVS 0”并列，报告时按“集成 DRC 0 +
-8 条 PDK pad 内部”陈述。
+padframe 的 LVS 已收敛，DRT DRC/天线都是 0，KLayout DRC 为 **0**；pad 间 6um
+间距、pad 单元内部 predriver 的 m1.3ab 修正和宏顶边 pin/PDN 避让共同使整片
+无 DRC 违例，与 `macro675` 同为“DRC/LVS 0”。
 
 第一版签核暴露的问题已经修完，现在 `macro675` 的 GDS 级 DRC 为 0、LVS match：
 
@@ -1284,6 +1289,14 @@ padframe 的 LVS 已收敛，DRT DRC/天线都是 0；KLayout 只剩 8 条 PDK p
   （open_pdks 已修订该单元版图，本仓库的 PDK 快照仍是旧版）。`dpm-prepare-pdk`
   把它从综合 liberty 去掉，`config.tcl` 用 `set_dont_use` 禁止 OpenROAD 再引入；
   流程用 `a2111oi_1` 替代它。
+* **HS 单元 CLK pin LEF/GDS 不一致**：`sky130_fd_sc_hs__dfrtp_1` 的 CLK 引脚
+  GDS 是 L 形（x<2.045um、y>1.64um 的左上角没有 li1），LEF 却给完整矩形。
+  OpenROAD 按 LEF 在缺口处放 L1M1 via 时，via 的 li1 焊盘会与单元内部 li1
+  只隔 0.085um，触发 `li.3`（0.17um）。`dpm-prepare-pdk` 合并 HS LEF 时把该
+  pin 改成与 GDS 一致的两块矩形，OpenROAD 自动把 via 移到合法位置。
+* **OVTV2 pad 内部 m1.3ab**：PDK pad 子单元的窄条与宽 m1 只隔 0.2um；GDS 合并
+  时由 `07_gds.py --fix-pad-m1-spacing` 修正，细节见「Padframe 模式」的
+  「实现要点」。
 
 口径与限制：
 
@@ -1304,13 +1317,10 @@ padframe 的 LVS 已收敛，DRT DRC/天线都是 0；KLayout 只剩 8 条 PDK p
   工艺角、电压/温度点或模式组合。
 * `macro675` 的 DRC/LVS 已可用且当前为 0：`uv run dpm-asic-signoff`
   跑 magic/KLayout layout DRC 与 magic+netgen 顶层 LVS（见「签核分析」）。
-  padframe 的签核已接入，LVS 为 **match**（2214/2214 devices，2566/2566
-  nets）；KLayout DRC 从单边 140um abut 的 75 条降到 **8 条**，剩余全部是
-  OVTV2 pad 单元内部 predriver 的 `m1.3ab`（4 个旋转方向各 2 条），
-  core/电源网络/pad 间边界均为 0。padframe DRC 仍未 clean，不能声称与
-  `macro675` 的 DRC 0 同级。LVS 仅比对顶层
-  连线，不做单元内部晶体管级比对；magic 的 cell 级 via/LEF 抽象计数不在顶层
-  计数里。
+  padframe 的签核已接入，LVS 为 **match**（1571/1571 devices，1953/1953
+  nets），KLayout DRC 为 **0**（OVTV2 pad 内部 m1.3ab、宏顶边 pin/PDN 的
+  m2.2 与 HS CLK pin LEF 均已修复）。LVS 仅比对顶层连线，不做单元内部
+  晶体管级比对；magic 的 cell 级 via/LEF 抽象计数不在顶层计数里。
 * 675MHz 宏流程两个 block 都收敛到 DRC/天线 0；顶层
   现在通过宏 ETM 看到接口的 setup/hold 与 clock→output 弧，并用 `max_delay`
   约束宏接口；宏内部 dspClock 时序仍在宏 block 内单独签核。另有宏 bus 引脚连接

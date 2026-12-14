@@ -377,6 +377,24 @@ def test_prepare_reports_missing_pdk(tmp_path: Path) -> None:
         prepare_pdk.prepare(corner=CORNER, pdk=tmp_path / "missing", build_dir=tmp_path / "build")
 
 
+def test_patch_hs_dfrtp_clk_pin_lef_matches_gds() -> None:
+    block = """MACRO sky130_fd_sc_hs__dfrtp_1
+  PIN CLK
+    PORT
+      LAYER li1 ;
+        RECT 1.795000 1.310000 2.275000 1.775000 ;
+        RECT 2.045000 1.775000 2.275000 1.780000 ;
+    END
+  END CLK
+END sky130_fd_sc_hs__dfrtp_1
+"""
+    patched = prepare_pdk._patch_cell_lef("sky130_fd_sc_hs__dfrtp_1", block)
+    assert "RECT 1.795000 1.310000 2.275000 1.640000 ;" in patched
+    assert "RECT 2.045000 1.640000 2.275000 1.780000 ;" in patched
+    assert "RECT 1.795000 1.310000 2.275000 1.775000 ;" not in patched
+    assert prepare_pdk._patch_cell_lef("sky130_fd_sc_hs__inv_1", block) == block
+
+
 def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     clear_flow_env(monkeypatch)
     parser = build_parser()
@@ -760,6 +778,8 @@ def test_run_gds_padframe_uses_ovtv2_and_io_cells_root(monkeypatch: pytest.Monke
     # 宏是固定存在的：顶层 GDS 必须同时带上宏 LEF/GDS。
     assert "--macro-lef" in command
     assert "--macro-gds" in command
+    # PDK 的 OVTV2 pad 子单元自带 m1.3ab，padframe 的 GDS 合并需要启用修正。
+    assert "--fix-pad-m1-spacing" in command
 
 
 def test_apply_options_macro_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

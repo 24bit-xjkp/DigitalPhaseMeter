@@ -62,6 +62,15 @@ SKY130_LEF_TO_GDS = {
     "met5": (72, 20),
 }
 
+# OVTV2 pad 内部的 predriver 子单元在 PDK GDS 自带一处 m1.3ab：
+# 竖向窄条 m1 的右边缘 (34.005um) 与右侧宽 m1 的台阶边缘 (34.205um) 相隔
+# 0.2um，小于 3um 宽金属边到普通金属边的 0.28um 间距要求；窄条上的 via 又
+# 要求 0.085um 的 m1 包围，单纯收窄窄条会触发 via.4a/5a。这里把窄条整体
+# 收窄 0.105um，并把宽 m1 的台阶顶点下移一小段（顶边 22.065 -> 22.025um），
+# 在不改动连接关系与 via 包围的前提下满足 m1.3ab。四个旋转方向的 pad 共用
+# 同一个子单元定义，改单元主版图即可同时覆盖。
+PAD_PREDRIVER_CELL = "sky130_fd_io__gpio_ovtv2_pdpredrvr_strong_i2c_fix_leak_fix"
+
 # 查看用的图层配置：(layer, datatype) -> (名称, 默认显示)。
 # 层号/名称与 sky130 PDK 的 docs/rules/gds_layers.csv 对应。颜色不在 .lyp 里指定，
 # 由 KLayout 按默认调色板自动分配；默认隐藏 implant、pin/label/short、areaid、
@@ -236,6 +245,65 @@ def fill_met3_holes(layout: "kdb.Layout", cell: "kdb.Cell", met3_layer: int, max
     return filled
 
 
+def fix_pad_cell_m1_spacing(layout: "kdb.Layout") -> int:
+    """修正 OVTV2 pad 内部 predriver 子单元的 m1.3ab（PDK 版图缺陷）。
+
+    只改 ``PAD_PREDRIVER_CELL`` 里的三处 met1 几何，坐标基于本仓库 PDK 的
+    OVTV2 GDS（1nm dbu）：
+
+    * 竖向窄条 (33.340,17.165)-(34.005,22.495) 的右边缘收到 33.900um；
+    * 宽金属的矩形 (34.205,21.425)-(37.680,22.065) 顶边降到 22.025um；
+    * 宽金属多边形去掉 (34.205,22.065) 顶点，使斜边从 (34.205,22.025) 开始。
+
+    这保持窄条与四个 via pad 的重叠（连接关系不变），并把窄条与宽金属的
+    最小间距从 0.2um 提升到 0.305um；宽金属一侧的 via/mcon 包围也不受影响。
+    返回修改的形状数；找不到目标单元或形状时返回 0。
+    """
+
+    if abs(layout.dbu - 0.001) > 1e-9:
+        raise RuntimeError(f"fix_pad_cell_m1_spacing 需要 1nm dbu，当前 {layout.dbu}")
+    cell = layout.cell(PAD_PREDRIVER_CELL)
+    if cell is None:
+        return 0
+    met1 = layout.find_layer(68, 20)
+    if met1 is None:
+        return 0
+    shapes = cell.shapes(met1)
+    # 先收集待改形状（拷贝几何），再逐个重新遍历替换。KLayout 的 Shape 句柄
+    # 在 erase/insert 后可能失效，不能在同一个迭代里连续修改多个形状。
+    targets: list[tuple["kdb.Polygon", list["kdb.Polygon"]]] = []
+    for shape in shapes.each():
+        if not (shape.is_polygon() or shape.is_box()):
+            continue
+        polygon = shape.polygon
+        box = polygon.bbox()
+        replacement: list[kdb.Polygon] | None = None
+        if box == kdb.Box(33340, 17165, 34005, 22495):
+            region = kdb.Region(polygon) - kdb.Region(kdb.Box(33900, 17155, 34015, 22505))
+            replacement = [kdb.Polygon(p) for p in region.merged().each()]
+        elif box == kdb.Box(34205, 21425, 37680, 22065):
+            region = kdb.Region(polygon) - kdb.Region(kdb.Box(34205, 22025, 37680, 22065))
+            replacement = [kdb.Polygon(p) for p in region.merged().each()]
+        elif box == kdb.Box(33460, 15665, 39555, 24855):
+            points = [(point.x, point.y) for point in polygon.each_point_hull()]
+            if (34205, 22065) not in points:
+                continue
+            replacement = [kdb.Polygon([kdb.Point(x, y) for x, y in points if (x, y) != (34205, 22065)])]
+        if replacement is not None:
+            targets.append((kdb.Polygon(polygon), replacement))
+    changed = 0
+    for original, replacement in targets:
+        for shape in list(shapes.each()):
+            if not (shape.is_polygon() or shape.is_box()) or shape.polygon != original:
+                continue
+            shapes.erase(shape)
+            for piece in replacement:
+                shapes.insert(piece)
+            changed += 1
+            break
+    return changed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="用 KLayout 把 DEF 与 sky130 单元 GDS 合并成最终版图",
@@ -273,6 +341,11 @@ def main() -> int:
         "--fill-met3-holes",
         action="store_true",
         help="用 met3 填掉面积 < 0.2um² 的小孔（sky130 m3.7），默认不填",
+    )
+    parser.add_argument(
+        "--fix-pad-m1-spacing",
+        action="store_true",
+        help="修正 PDK OVTV2 pad 内部 predriver 子单元的 m1.3ab（padframe 用）",
     )
     args = parser.parse_args()
 
@@ -375,6 +448,9 @@ def main() -> int:
             met3 = layout.layer(70, 20)
         filled = fill_met3_holes(layout, top, met3)
         print(f"[gds] 填掉 met3 小孔：{filled} 个（< 0.2um²）")
+    if args.fix_pad_m1_spacing:
+        fixed = fix_pad_cell_m1_spacing(layout)
+        print(f"[gds] 修复 OVTV2 pad 单元内部 m1 间距：{fixed} 个形状")
     layout.write(args.output)
 
     # 以写出的文件为准建立 .lyp：DEF 读取器可能在内存里留下空的 pin/label 层，

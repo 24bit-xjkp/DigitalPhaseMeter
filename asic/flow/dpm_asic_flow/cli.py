@@ -539,6 +539,8 @@ def run_gds(paths: RepoPaths, pdk: Path) -> None:
         # 07_gds.py 的 --cells-dir 约定是“单元目录的父目录”，会 glob
         # <dir>/*/*.gds；IO 库的每个 pad 是一个 leaf cell，因此传 cells 根。
         command += ["--cells-dir", str(io_root)]
+        # PDK 的 OVTV2 pad 内部 predriver 自带 m1.3ab，合并 GDS 时修正。
+        command.append("--fix-pad-m1-spacing")
     # 顶层 GDS 需要宏的 LEF 抽象与独立生成的宏 GDS；不读 HS 标准单元库。
     command += [
         "--macro-lef",
