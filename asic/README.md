@@ -8,7 +8,9 @@ sky130 的 **routed DEF / ODB**，并可选用 KLayout 合并出 GDS。它是与
 
 * **675MHz / PhaseMeter HS 硬宏 + 顶层 HD**（默认）：`uv run dpm-asic-flow all`。
   默认参数：宏利用率 60%、顶层 core 200um / die 204um、RMP `target_util` 0.78、
-  宏 ABC 1.7× 周期；宏 ss setup **+0.110ns**、顶层 DRC/天线 0；
+  宏 ABC 1.7× 周期；宏 ss setup **+0.123ns**（可选 `abc_new` 搜索脚本
+  **+0.156ns**）、默认综合先搜索/复用硬宏 ABC 脚本（`build/asic/abc_search/`）、
+  顶层 DRC/天线 0；
 * **675MHz + 四边 padframe**：`uv run dpm-asic-flow all --padframe`。
   在 675MHz 宏流程外面再套一层 `--padframe` 的四边 pad 环，PhaseMeter 宏由
   RTLMP 摆进 padframe 的 core，宏电源经 macro PDN grid 接到 `VDDC`/`VSS`。
@@ -37,6 +39,18 @@ uv run dpm-asic-flow cts
 uv run dpm-asic-flow route-opt       # 全局布线 + GRT 寄生修复 + 预布线天线修复
 uv run dpm-asic-flow route           # antenna 后 hold 修复 + 详细布线 + 填充 + 最终报告
 uv run dpm-asic-flow gds             # final.def + PDK 单元 GDS -> dpm_asic.gds
+
+# 默认综合流程会自动搜索/复用硬宏 ABC 脚本：缓存元数据在
+# build/asic/abc_search/cache.json，命中时跳过搜索并打印报告
+uv run dpm-asic-flow synth
+uv run dpm-asic-flow synth --force-abc-search   # 忽略缓存强制重搜
+uv run dpm-asic-flow synth --no-abc-search      # 回到标准 abc
+uv run dpm-asic-flow synth --abc-search-iters 60 --abc-search-seed 2  # 改超参数触发重搜
+
+# 也可以单独运行搜索器（与默认流程共用同一个缓存目录）
+uv run dpm-asic-abc-search
+uv run dpm-asic-abc-search --metric synth --iters 120   # 只按综合面积搜索，更快
+uv run dpm-asic-abc-search --force                      # 忽略缓存强制搜索
 
 # 675MHz + 四边 padframe：PhaseMeter HS 硬宏摆进 padframe core
 uv run dpm-asic-flow all --padframe
@@ -69,7 +83,8 @@ uv run python -m dpm_asic_flow --help
 
 根 `pyproject.toml` 通过 `[tool.uv.workspace]`、`asic` 依赖组与
 `[tool.uv.sources] dpm-asic-flow = { workspace = true }` 把它装进根 `.venv`；
-`asic/flow/pyproject.toml` 只注册两个 console script，运行时无第三方依赖。
+`asic/flow/pyproject.toml` 注册 `dpm-asic-flow` / `dpm-asic-abc-search` /
+`dpm-prepare-pdk` / `dpm-asic-signoff` 四个 console script，运行时无第三方依赖。
 
 `uv run dpm-asic-flow synth` 会先运行 `./mill emit DigitalPhaseMeterTopA`（padframe
 模式是 `DigitalPhaseMeterPadFrame`）和 `./mill emit PhaseMeterA`，再把
@@ -128,8 +143,10 @@ asic/
 ├── flow/                      # uv workspace 成员（dpm-asic-flow / dpm-prepare-pdk）
 │   ├── pyproject.toml         # console script 注册（运行时无第三方依赖）
 │   ├── tests/test_core.py     # 路径、PDK 派生逻辑与参数解析的纯 Python 测试
+│   ├── tests/test_abc_search.py # ABC 脚本搜索的纯 Python 测试
 │   └── dpm_asic_flow/
 │       ├── cli.py             # 按阶段编排 mill/Yosys/OpenROAD/KLayout
+│       ├── abc_search.py      # GIA ABC 脚本搜索（模拟退火）与 PPA 评估
 │       ├── prepare_pdk.py     # 各 corner liberty、合并 PDK LEF、补天线二极管属性、padframe IO 派生 LEF/Liberty 与电源 blackbox
 │       └── paths.py           # 仓库根识别、build/asic 目录与阶段列表
 ├── synth/
@@ -139,6 +156,7 @@ asic/
 │   ├── check_libs.tcl         # 综合后自检：库使用、时钟门控、无残留内部单元
 │   ├── abc.constr             # HD ABC 时序约束（输入驱动 / 输出负载）
 │   ├── abc_macro.constr       # HS 硬宏 ABC 时序约束
+│   ├── abc_eval_macro.tcl     # 候选脚本的快速 PPA 评估（floorplan + GPL + 布局）
 │   ├── synth_macro.ys         # PhaseMeter HS 硬宏的综合入口（纯 HS）
 │   └── macro_map.tcl          # 硬宏的 HS clockgate/dfflibmap/ABC/hilomap 与自检
 ├── padframe/                  # README 用的 padframe 版图截图（IO 最小 Liberty 由
@@ -185,6 +203,8 @@ asic/
 | `build/asic/synth/filelist.f` | 去掉 `verification/`、路径相对 `filelist.f` 所在目录的综合 filelist（`read_slang -F` 读取） |
 | `build/asic/synth/dpm_asic_synth.v` | 映射到 sky130 标准单元的综合网表 |
 | `build/asic/synth/yosys.log` | Yosys 完整日志（clockgate 选择、单元统计） |
+| `build/asic/abc_search/best.abc` | ABC 脚本搜索得到的最优硬宏脚本（可直接给 `--abc-script`） |
+| `build/asic/abc_search/results.jsonl` | 搜索每个候选的脚本、面积、WNS、score 与日志路径 |
 | `build/asic/openroad/01_floorplan.def` | floorplan 与左右两边 IO 的 DEF |
 | `build/asic/openroad/03_cts.odb` | CTS 后数据库 |
 | `build/asic/openroad/04_grt.odb` | 已完成全局布线、GRT 寄生修复与预布线天线修复的数据库（含完整 guide） |
@@ -313,6 +333,136 @@ write_verilog -attr2comment -nohex -nodec -renameprefix u build/asic/synth/dpm_a
 `select -assert-none t:$dff ...` 确认没有残留内部 FF 单元，
 `select -assert-none t:$_*` 确认分域 ABC 没有漏掉组合单元。
 
+## ABC 脚本搜索（`dpm-asic-abc-search`）
+
+底层 `macro_map.tcl` / `map.tcl` 仍支持 Yosys 标准 `abc` pass 和它内置的
+BLIF 脚本；`dpm-asic-flow` 的默认综合流程现在会先自动搜索/复用硬宏 ABC
+脚本，再把 `abc_new` + 搜索结果交给宏映射。Yosys 的 `abc_new` pass 把设计
+写成 XAIGER，用 GIA 命令 `&st` / `&dch` / `&syn2` / `&if` / `&synch2` 做
+逻辑综合与标准单元映射，默认 "speed" 脚本为：
+
+```text
+&st; &dch -r; &nf; (&st; &syn2; &if -g -K 6; &synch2 -r; &nf) x 5
+```
+
+它和 OpenROAD `resynth` 的 GIA 操作集同源（见 OpenROAD 的
+`rmp/src/gia.cpp`）。为了确认“脚本搜索”能否改善 PPA，本流程新增了
+`dpm-asic-abc-search`：搜索器本身是纯 Python，候选脚本交给 Yosys
+`abc_new` 综合，再用 OpenROAD 做一次快速的 floorplan + 全局布局 +
+`repair_design` + 详细布局评估；搜索算法是模拟退火（加/删/交换操作），
+与 OpenROAD `resynth_annealing` 的邻域和接受规则一致。
+
+每个候选的脚本、网表、Yosys/OpenROAD 日志与指标都写到
+`build/asic/abc_search/`。目标函数为
+
+```text
+score = WNS - area_weight * 面积 - target_penalty * max(0, target_wns - WNS)
+```
+
+默认 `area_weight = 1e-4`（100um² 折 10ps）、`target_wns = 0.1ns`。最终脚本
+按 score 排序。
+
+### 默认流程、缓存与失效
+
+`dpm-asic-flow` 的默认 `synth`/`all` 在写完宏 filelist 后、宏综合前调用
+`ensure_search_result`，把搜索/缓存结果用于硬宏（`DPM_ABC_PASS=abc_new` +
+`best.abc`）。缓存位于 `build/asic/abc_search/`：
+
+* `best.abc`：搜索结果脚本；
+* `cache.json`：缓存元数据，包含搜索超参数（`metric`、`iters`、`seed`、
+  `initial_ops`、`temperature`、`revert_after`、`max_body`、`area_weight`、
+  `target_wns`、`target_penalty`、`timeout`、种子脚本路径/内容哈希、
+  `search_version`）和评估上下文（`dsp_freq_mhz`、`clock_uncertainty_ns`、
+  `macro_utilization`、`macro_density`、`macro_abc_target_scale`，以及
+  RTL/综合/评估脚本的设计指纹），还记录结果、基线、脚本 SHA-256 与生成时间。
+
+判定规则：
+
+* `best.abc` 存在且 `cache.json` 的超参数、评估上下文、脚本哈希都一致：
+  跳过搜索并打印脚本路径、超参数、面积/WNS/score、基线、生成时间与强制选项；
+* 缺少脚本/元数据、超参数或评估上下文变化、脚本内容被改动、搜索算法版本
+  变化：打印具体原因（例如 `hyperparameters.iters`）并重新搜索；
+* `--force-abc-search`（或搜索器 CLI 的 `--force`）强制重新搜索；
+* `--no-abc-search` 关闭自动搜索，硬宏回到标准 `abc`；
+* 显式 `--abc-pass`/`--abc-script` 或 `DPM_ABC_PASS`/`DPM_ABC_SCRIPT` 视为
+  人工覆盖，跳过自动搜索并直接使用指定脚本；`--force-abc-search` 不能与
+  这些显式覆盖同时使用。
+
+搜索超参数都会导出为 `DPM_ABC_SEARCH_*` 环境变量，改变其中任意一项都会
+让旧缓存失效。默认流程的缓存命中只检查文件/元数据，不调用 Yosys/OpenROAD，
+因此重复综合几乎没有搜索开销。首次无缓存或超参数变化时会真正执行搜索：
+默认 40 次迭代、1 个基线 + 11 个种子约 4 分钟（单候选约 4.5 秒）。
+搜索只在 `synth`/`all` 阶段执行；`floorplan` 等后续阶段复用已有综合网表。
+
+```bash
+# 默认综合：先检查缓存，命中则跳过并报告
+uv run dpm-asic-flow synth
+
+# 强制重新搜索，或关闭自动搜索
+uv run dpm-asic-flow synth --force-abc-search
+uv run dpm-asic-flow synth --no-abc-search
+
+# 修改搜索超参数会自动触发重搜
+uv run dpm-asic-flow synth --abc-search-iters 60 --abc-search-seed 2
+
+# 单独调用搜索器（与默认流程共用 build/asic/abc_search/ 缓存）
+uv run dpm-asic-abc-search
+uv run dpm-asic-abc-search --force
+uv run dpm-asic-abc-search --metric synth --iters 120
+```
+
+顶层 HD 逻辑用独立的 `DPM_TOP_ABC_PASS` / `DPM_TOP_ABC_SCRIPT`，两者互不串用
+（宏是 HS 库，顶层是 HD 库）。例如只把顶层换成 `abc_new`：
+
+```bash
+DPM_TOP_ABC_PASS=abc_new uv run dpm-asic-flow synth
+```
+
+### 搜索结论（本机 675MHz / 宏利用率 60%）
+
+在相同 RTL、相同 PDK、相同宏约束下，用 `abc`（默认）与
+`abc_new` + 搜索确认的 LUT-6 脚本各跑一次 `synth` + `floorplan`（宏 block 完整
+floorplan/place/CTS/GRT/DRT/06_report），结果：
+
+| 指标 | 默认 `abc` | `abc_new` + 脚本 | 变化 |
+| ---- | ---------- | ---------------- | ---- |
+| 宏综合面积（`phase_meter_synth.v`） | 7429.4um² | 6836.4um² | **-8.0%** |
+| 宏 die 尺寸 | 111.275um | 106.740um | **-4.1%** |
+| 宏最终设计面积（06_report） | 8334um² | 8070um² | **-3.2%** |
+| 宏 ss setup WNS | +0.123ns | +0.156ns | **+33ps** |
+| 宏 ss 功耗 | 9.91mW | 8.97mW | **-9.5%** |
+| 宏详细布线 DRC / 天线 | 0 / 0 | 0 / 0 | 不变 |
+
+上表是本轮在当前 RTL/PDK 与当前物理脚本下重新跑的同条件结果；README 中较早的
+PPA 快照（例如 padframe 与布局扫描章节）记录的是当时不同的综合/物理条件，
+不能与上表逐项直接比较。
+
+`dpm-asic-abc-search --force --iters 40` 共评估 51 个候选（1 个基线 + 11 个种子 +
+40 次退火），约 234 秒；搜索没有找到比 `abc_new` 内置 speed 脚本更优的操作
+序列。增加的轮次（6/7/8 轮）、`&dc2`/`&syn3`/`&syn4`/`&retime` 等一因子变体
+也都只能得到相同或略差的面积/WNS，因此本仓库把搜索结论固化到默认搜索缓存
+脚本，并由默认流程复用。顶层 HD（非 padframe）用 `abc_new` 跑完整 PnR
+（synth 到 route，GDS 导出不参与 PPA）的
+同条件对比：HD 标准单元面积
+15750.1 -> 14620.3um²（-7.2%），顶层最终设计面积 28870 -> 27923um²
+（-3.3%），ss setup WNS +10.326 -> +14.019ns（+3.693ns），hold
++0.364 -> +0.389ns，详细布线 DRC 与天线均为 0。
+
+本轮对比的 06_report 已保存到 `build/asic/abc_search/validation/`
+（`macro_baseline_06_report.log` / `macro_abc_new_06_report.log` /
+`top_baseline_06_report.log` / `top_abc_new_06_report.log`）。
+
+宏 footprint 变小后，顶边 met2 信号 pin 会与 HS PDN met4 条带在顶行的 via
+stack 重合（在 106.74um 的宏上表现为 2 条 met2 short）。`macro/01_floorplan.tcl`
+的 `macro_align_topright_pins` 现在按 `pdn.tcl` 的条带相位，只把冲突的顶边
+pin 移到同网格最近的空槽位，其余 pin 和 HD 轨道偏移保持不变；修复后 675MHz
+宏的 DRC 为 0。详见“宏 pin 与 PDN 条带的避让”。
+
+> 说明：`abc_new` 是 Yosys 的实验特性，会打印 “Feature 'abc_new' is
+> experimental” 警告；它已经通过宏综合的库自检（无 HD 单元、无未映射
+> `$*` 单元）和完整宏 PnR。默认流程现在使用缓存搜索结果；需要回到标准
+> `abc` 时用 `--no-abc-search`，或显式 `--abc-pass`/`--abc-script` 覆盖。
+
 ## PhaseMeter HS 硬宏（675MHz 默认流程）
 
 这是 675MHz 的默认流程：`uv run dpm-asic-flow all`。
@@ -344,7 +494,7 @@ floorplan/place/CTS/route 与 LEF/Liberty/GDS 导出；单独跑 `place`/`cts`/.
   放大 `-D` 的原因：宏在 ABC 之前已经 `dfflibmap`，ABC 看不到寄存器边界，`-D`
   只约束 PI→PO 路径；真正签核的寄存器到寄存器路径由 OpenROAD `repair_timing`
   负责。1.7 倍让 ABC 少做 upsizing、多做 dnsize；当前 675MHz / util 60 的
-  综合网表面积 **6774.0um²**、布线后宏面积 **7703um²**、ss setup **+0.110ns**。
+  综合网表面积 **7429.4um²**、布线后宏面积 **8334um²**、ss setup **+0.123ns**。
 * 物理实现在 `asic/openroad/macro/`，三个阶段：
   - `01_floorplan.tcl`：读 HS 技术 LEF + `dpm-prepare-pdk` 摘出的 HS 单元 LEF，
     `initialize_floorplan -site unit`，安装 HS 轨道；宏的 10 个逻辑端口（两个
@@ -373,6 +523,23 @@ floorplan/place/CTS/route 与 LEF/Liberty/GDS 导出；单独跑 `place`/`cts`/.
   - `07_etm.tcl`：同样从 `final.odb` 新起进程，用 `write_timing_model` 提取
     ss/tt/ff 三份 ETM Liberty（输入 setup/hold 与 clock→output 弧），供顶层
     按 corner 使用。
+
+### 宏 pin 与 PDN 条带的避让
+
+宏的 HS PDN 在 core 顶部有 met1 followpin，met4 条带通过 via stack 落到顶行
+met1。`macro/pdn.tcl` 的 met4 条带按 13.57um 间距从 13.57um 相位开始（VDD/VSS
+交替），而顶边 met2 信号 pin 按 1.38um 间距排布；宏 footprint 改变后两者的
+相对相位会变化。当某个 pin 正好压到条带的 via stack 时，会在 met2 上形成
+short（675MHz / 宏 footprint 106.74um 时出现过 2 条）。
+
+`macro/01_floorplan.tcl` 的 `macro_align_topright_pins` 先检查顶边 pin 是否
+伸进 core；core 高度有余量时（基线 111.275um 宏）pin 完全在 core 上方，保持
+原等距位置不动。只有当 pin 伸进 core 时，才按 `pdn.tcl` 的条带相位检查每个
+pin 槽位（含 via 宽度与间距的 0.8um keepout），只把冲突的 pin 移到同一条
+1.38um 网格上最近的空槽位；未冲突的 pin 保持原位置，因此所有顶边 pin 仍共享
+同一个 HD met2 轨道偏移，RMP 的逐 pin 对齐检查不变。当前 675MHz 宏
+（106.74um）移动了 3 个 pin，宏详细布线 DRC 为 0。
+
 * 宏的 LEF 抽象用 `write_abstract_lef -bloat_factor 0`：默认 bloat 会把 met2 的
   边界区域合并成几乎实心的 OBS，顶层 DRT 在宏引脚上找不到 access point
   （`DRT-0073`）；精确 OBS 配合右边 1.36um/上边 1.38um 间距、0.74um 尺寸的
@@ -890,10 +1057,10 @@ label/pin，`44` 多为 cut 或 implant，具体见下表（名称与含义取�
 
 当前交付基线：675MHz PhaseMeter HS 硬宏 + HD 顶层，ss uncertainty 0.25ns。
 
-* 宏 block：面积 **7703um²**（70% 利用率），ss setup **+0.110ns**、hold
-  **+0.177ns**，ss 功耗 **9.42mW**；宏 DRC/天线 0。
-* 顶层：面积 **27643um²**（70%），DRC/天线 0；顶层 `clock`（50MHz）域 setup
-  WNS **+10.270ns**、hold **+0.353ns**（`dspClock` 路径在宏内部签核）。
+* 宏 block：面积 **8334um²**（68% 利用率），ss setup **+0.123ns**、hold
+  **+0.171ns**，ss 功耗 **9.91mW**；宏 DRC/天线 0。
+* 顶层：面积 **28870um²**（73%），DRC/天线 0；顶层 `clock`（50MHz）域 setup
+  WNS **+10.326ns**、hold **+0.364ns**（`dspClock` 路径在宏内部签核）。
 * PDN：宏电源引脚与顶层 met4/met5 条带的相位按宏的实际边缘/引脚位置实时计算
   （`macro_top_met4_offset` / `macro_top_met5_offset`）；本轮 `PDN-0110` 0、
   `check_power_grid` 通过。
@@ -903,6 +1070,11 @@ footprint、面积与 ss setup 同时成立的点；util 65/70% 的 footprint �
 ss setup 降到 +0.084/+0.068ns，低于 0.1ns 的签核目标。宏 block 的耗时特征：
 `01_floorplan` 3s、`02_place` 1s、`03_cts` 1s、`04_grt` 4s、`05_drt` 20~40s、
 `06_report` 3s（16 线程，16 核机器）。
+
+ABC 脚本搜索（`abc_new` + 固定 LUT-6 搜索脚本）作为可选优化项，
+在同一轮 RTL/PDK 下把宏综合面积从 7429.4 降到 6836.4um²、宏 die 从 111.275
+降到 106.740um、完整宏 PnR 的 ss setup 从 +0.123 提到 +0.156ns；详细对比与
+复现命令见「ABC 脚本搜索」。
 
 ## PnR 调优开关
 
@@ -917,6 +1089,25 @@ ss setup 降到 +0.084/+0.068ns，低于 0.1ns 的签核目标。宏 block 的�
 | `--macro-utilization` | `DPM_MACRO_UTILIZATION` | 宏 floorplan 利用率百分比 | 60 |
 | `--macro-density` | `DPM_MACRO_DENSITY` | 宏 `global_placement -density` | 0.58 |
 | `--macro-abc-target-scale` | `DPM_MACRO_ABC_TARGET_SCALE` | 宏 ABC `-D` 相对周期的倍数 | 1.7 |
+| `--abc-search` / `--no-abc-search` | `DPM_ABC_SEARCH` | 默认流程先搜索/复用硬宏 ABC 脚本 | 开 |
+| `--force-abc-search` | `DPM_FORCE_ABC_SEARCH` | 忽略缓存强制重新搜索 | 关 |
+| `--abc-search-dir` | `DPM_ABC_SEARCH_DIR` | ABC 搜索缓存目录 | `build/asic/abc_search` |
+| `--abc-search-metric` | `DPM_ABC_SEARCH_METRIC` | 候选评估指标（`place`/`synth`） | `place` |
+| `--abc-search-iters` | `DPM_ABC_SEARCH_ITERS` | 退火迭代次数 | 40 |
+| `--abc-search-seed` | `DPM_ABC_SEARCH_SEED` | 搜索随机种子 | 1 |
+| `--abc-search-initial-ops` | `DPM_ABC_SEARCH_INITIAL_OPS` | 随机种子操作数 | 3 |
+| `--abc-search-temperature` | `DPM_ABC_SEARCH_TEMPERATURE` | 退火初始温度 | 0.03 |
+| `--abc-search-revert-after` | `DPM_ABC_SEARCH_REVERT_AFTER` | 连续变差回退阈值 | 15 |
+| `--abc-search-max-body` | `DPM_ABC_SEARCH_MAX_BODY` | 候选脚本最大操作数 | 30 |
+| `--abc-search-area-weight` | `DPM_ABC_SEARCH_AREA_WEIGHT` | 面积折算时序权重 | 1e-4 |
+| `--abc-search-target-wns` | `DPM_ABC_SEARCH_TARGET_WNS` | 目标 ss setup WNS（ns） | 0.1 |
+| `--abc-search-target-penalty` | `DPM_ABC_SEARCH_TARGET_PENALTY` | 低于目标 WNS 的扣分 | 2.0 |
+| `--abc-search-timeout` | `DPM_ABC_SEARCH_TIMEOUT` | 单次评估超时（s） | 180 |
+| `--abc-search-candidate-script` | `DPM_ABC_SEARCH_CANDIDATE_SCRIPTS` | 额外搜索种子脚本 | 无 |
+| `--abc-pass` | `DPM_ABC_PASS` | 显式宏 ABC pass，会跳过自动搜索（`abc`/`abc_new`） | 自动搜索决定 |
+| `--abc-script` | `DPM_ABC_SCRIPT` | 显式宏 ABC 脚本，会跳过自动搜索 | 自动搜索决定 |
+| `--top-abc-pass` | `DPM_TOP_ABC_PASS` | 顶层 HD 的 ABC pass（`abc` / `abc_new`） | abc |
+| `--top-abc-script` | `DPM_TOP_ABC_SCRIPT` | 顶层 HD 的 ABC 脚本 | 该 pass 默认脚本 |
 | `--padframe` | `DPM_PADFRAME` | 换成四边 padframe 顶层 | 关 |
 | `--sdc` | `DPM_SDC` | 替换 OpenROAD 默认 SDC | 按 padframe 选择 |
 | `--timing-driven-place` | `DPM_TIMING_DRIVEN_PLACE` | 顶层 `global_placement -timing_driven` | 由 virtual CTS/resynth 隐含 |

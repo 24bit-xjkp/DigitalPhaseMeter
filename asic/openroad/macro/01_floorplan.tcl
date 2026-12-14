@@ -47,6 +47,21 @@ place_pins -hor_layers met3 -ver_layers met2 -corner_avoidance 1.0
 # 3 x 0.46um 重排，并在 x 方向加宽到 0.74um，保证顶层 HD 轨道穿过 pin。
 # 两组 pin 各自落在同一个 HD 轨道偏移类上，RMP 在 x/y 两个方向各对齐一个
 # pin 后，72 个 pin 全部对齐。
+proc macro_top_slot_clear {center die_xmin die_xmax pin_half keepout stripe_offset stripe_pitch} {
+    if {$center < $die_xmin + $pin_half + 1000} {
+        return 0
+    }
+    if {$center > $die_xmax - $pin_half - 1000} {
+        return 0
+    }
+    for {set stripe $stripe_offset} {$stripe <= $die_xmax} {set stripe [expr {$stripe + $stripe_pitch}]} {
+        if {abs($center - $stripe) < $keepout} {
+            return 0
+        }
+    }
+    return 1
+}
+
 proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
     set block [ord::get_db_block]
     set die [$block getDieArea]
@@ -119,6 +134,74 @@ proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
     set top_center [expr {([::tcl::mathfunc::min {*}$top_centers] + [::tcl::mathfunc::max {*}$top_centers]) / 2.0}]
     set top_base [expr {round($top_center - $top_span / 2.0)}]
 
+    # 顶边 met2 pin 要避开 HS PDN 的 met4 条带：条带与顶行 followpin 之间的
+    # via stack 会落到 met2，若与信号 pin 重叠就会短路（宏 footprint 改变后
+    # 条带相位随之变化，不能依赖固定偏移）。条带位置与 macro/pdn.tcl 的
+    # met4 设置一致（offset 13.57um，VDD/VSS 交替，间距 13.57um）。只移动
+    # 真正冲突的 pin 到同网格上最近的空槽位，其余 pin 保持原位置，尽量不
+    # 改变宏与顶层 RMP 的引脚对齐关系。
+    # 顶边 pin 只有在伸进 core（yMin < coreYMax）时才可能碰到顶行电源
+    # followpin 的 via stack；core 高度有余量时 pin 完全在 core 上方，保持
+    # 原始等距位置，避免无谓地改动顶层 RMP 的对齐点。
+    set core [$block getCoreArea]
+    set top_box [lindex [lindex $top 0] 2]
+    set top_centers_new {}
+    if {[$top_box yMin] >= [$core yMax]} {
+        for {set i 0} {$i < [llength $top]} {incr i} {
+            lappend top_centers_new [expr {$top_base + $i * $met2_spacing}]
+        }
+    } else {
+        set pdn_offset 13570
+        set pdn_pitch 13570
+        set pdn_keepout 800
+        set top_pin_half [expr {$pin_size / 2}]
+        set die_xmin [$die xMin]
+        set die_xmax [$die xMax]
+        set top_slots {}
+        for {set k -40} {$k <= 40} {incr k} {
+            set center [expr {$top_base + $k * $met2_spacing}]
+            if {[macro_top_slot_clear $center $die_xmin $die_xmax $top_pin_half $pdn_keepout $pdn_offset $pdn_pitch]} {
+                lappend top_slots $center
+            }
+        }
+        if {[llength $top_slots] < [llength $top]} {
+            error "宏顶边可用 pin 槽位不足：需要 [llength $top]，可用 [llength $top_slots]"
+        }
+        set used {}
+        set moved {}
+        for {set i 0} {$i < [llength $top]} {incr i} {
+            set center [expr {$top_base + $i * $met2_spacing}]
+            if {[macro_top_slot_clear $center $die_xmin $die_xmax $top_pin_half $pdn_keepout $pdn_offset $pdn_pitch]} {
+                lappend top_centers_new $center
+                lappend used $center
+            } else {
+                lappend top_centers_new ""
+                lappend moved $i
+            }
+        }
+        foreach index $moved {
+            set old_center [expr {$top_base + $index * $met2_spacing}]
+            set best ""
+            set best_distance 1e18
+            foreach slot $top_slots {
+                if {[lsearch -exact $used $slot] >= 0} {
+                    continue
+                }
+                set distance [expr {abs($slot - $old_center)}]
+                if {$distance < $best_distance} {
+                    set best_distance $distance
+                    set best $slot
+                }
+            }
+            if {$best eq ""} {
+                error "找不到顶边 pin 的替代槽位：原位置 $old_center"
+            }
+            lset top_centers_new $index $best
+            lappend used $best
+            puts "==> 顶边 pin 与 PDN 条带冲突：x=$old_center 移到 x=$best"
+        }
+    }
+
     set count 0
     set index 0
     foreach entry $right {
@@ -133,10 +216,8 @@ proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
         incr count
         incr index
     }
-    set index 0
-    foreach entry $top {
+    foreach entry $top center $top_centers_new {
         lassign $entry bterm bpin box _old_center
-        set center [expr {$top_base + $index * $met2_spacing}]
         set new_bpin [odb::dbBPin_create $bterm]
         odb::dbBox_create $new_bpin [$box getTechLayer] \
             [expr {$center - $pin_size / 2}] [$box yMin] \
@@ -144,7 +225,6 @@ proc macro_align_topright_pins {hd_met3_pitch_um hd_met2_pitch_um pin_size_um} {
         $new_bpin setPlacementStatus [$bpin getPlacementStatus]
         odb::dbBPin_destroy $bpin
         incr count
-        incr index
     }
     puts [format "==> 宏 pin 右侧/上侧布局：右边 %d 个 met3 pin（y 间距 %.2fum），上边 %d 个 met2 pin（x 间距 %.2fum），pin 尺寸 %.2fum" \
               [llength $right] [expr {$met3_spacing / 1000.0}] \

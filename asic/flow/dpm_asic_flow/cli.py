@@ -47,6 +47,12 @@ gate cloning，resynth 搜索 200 次；宏 block 也复用同一组布局 resyn
 ``--macro-abc-target-scale``）：宏单独综合、单独布局，它的利用率与 ABC 目标
 和整片流程无关。具体调优结论见 ``asic/README.md`` 的“PnR 调优开关与 PPA 扫描”。
 
+默认综合会先搜索/复用硬宏 ABC 脚本：结果与搜索超参数缓存在
+``build/asic/abc_search/cache.json``，超参数和评估上下文一致时跳过搜索并报告，
+``--force-abc-search`` 强制重搜，``--no-abc-search`` 回到标准 ``abc``；显式
+``--abc-pass``/``--abc-script``（或对应的 ``DPM_ABC_*`` 环境变量）会覆盖自动搜索。
+搜索超参数用 ``--abc-search-*`` 选项或 ``DPM_ABC_SEARCH_*`` 环境变量调整。
+
 本入口只负责按阶段调用现有工具，不重新实现综合/布局算法；每个阶段的日志写到
 ``build/asic/`` 下，便于和 OpenROAD 的数据库一起检查。
 """
@@ -63,6 +69,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .abc_search import SCRIPT_FILENAME, SearchConfig, ensure_search_result
 from .paths import CORNERS, DEFAULT_PDK, STAGES, RepoPaths, find_repo_root
 from .prepare_pdk import prepare_many, prepare_padframe_io
 
@@ -111,6 +118,13 @@ def _env_bool(name: str, default: bool) -> bool:
 
 def _env_path(name: str, default: str | Path) -> Path:
     return Path(_env_text(name, str(default))).expanduser()
+
+
+def _env_path_list(name: str) -> list[Path]:
+    text = _env_text(name, "")
+    if not text:
+        return []
+    return [Path(part).expanduser() for part in text.split(os.pathsep) if part.strip()]
 
 
 def read_dsp_freq_mhz() -> float:
@@ -342,6 +356,31 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
     # read_slang -F 按 filelist.f 所在目录解析。
     write_synth_filelist(paths)
     write_macro_filelist(paths)
+
+    # 默认先搜索/复用硬宏 ABC 脚本；缓存命中时只报告，不重新评估候选。
+    if os.environ.get("DPM_ABC_AUTO_SEARCH", "0") == "1":
+        search_dir_text = os.environ.get("DPM_ABC_SEARCH_DIR", "").strip()
+        if search_dir_text:
+            search_dir = Path(search_dir_text).expanduser()
+            if not search_dir.is_absolute():
+                search_dir = paths.root / search_dir
+        else:
+            search_dir = paths.build_dir / "abc_search"
+        search_config = SearchConfig.from_env()
+        ensure_search_result(
+            paths,
+            search_dir,
+            search_config,
+            force=os.environ.get("DPM_FORCE_ABC_SEARCH", "0") == "1",
+            force_hint="--force-abc-search",
+        )
+        best_script = (search_dir / SCRIPT_FILENAME).resolve()
+        os.environ["DPM_ABC_PASS"] = "abc_new"
+        os.environ["DPM_ABC_SCRIPT"] = str(best_script)
+        log(f"使用 ABC 搜索脚本：{best_script}")
+    elif os.environ.get("DPM_ABC_SEARCH", "0") == "1":
+        log("检测到显式 ABC pass/脚本覆盖，跳过自动 ABC 脚本搜索")
+
     run_macro_synth(paths)
 
     # 顶层用 synth.ys（或 padframe 的 synth_padframe.ys）：PhaseMeter 在
@@ -353,7 +392,15 @@ def run_synth(paths: RepoPaths, pdk: Path, freq_mhz: float) -> None:
         synth_note = "padframe + core 一起综合，PhaseMeter 用 HS 硬宏（blackbox），pad 控制脚由 hilomap/repair_tie_fanout 处理；"
     else:
         synth_note = "PhaseMeter 用 HS 硬宏（顶层 HD，blackbox）；"
+    abc_script = os.environ.get("DPM_ABC_SCRIPT", "").strip()
+    abc_pass = os.environ.get("DPM_ABC_PASS", "abc").strip() or "abc"
+    abc_note = f"ABC {abc_pass}" + (f"（脚本 {abc_script}）" if abc_script else "（默认脚本）")
+    top_abc_pass = os.environ.get("DPM_TOP_ABC_PASS", "abc").strip() or "abc"
+    top_abc_script = os.environ.get("DPM_TOP_ABC_SCRIPT", "").strip()
+    top_abc_note = f"ABC {top_abc_pass}" + (f"（脚本 {top_abc_script}）" if top_abc_script else "（默认脚本）")
     log("Yosys 综合（read_slang + clockgate + 分模块 ABC；" + synth_note + f"dspClock {freq_mhz:g}MHz）")
+    log(f"硬宏映射：{abc_note}")
+    log(f"顶层映射：{top_abc_note}")
     stream(
         [
             "yosys",
@@ -514,6 +561,122 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="F",
         default=_env_float("DPM_MACRO_ABC_TARGET_SCALE", 1.7),
         help="硬宏 ABC -D 相对 dspClock 周期的倍数（宏在 ABC 前已 dfflibmap，-D 只约束 PI→PO）",
+    )
+    parser.add_argument(
+        "--abc-pass",
+        choices=("abc", "abc_new"),
+        default=None,
+        help="硬宏 ABC pass；显式指定后跳过自动脚本搜索并覆盖搜索结果（默认由搜索决定）",
+    )
+    parser.add_argument(
+        "--abc-script",
+        type=Path,
+        default=None,
+        help="硬宏 ABC 脚本文件；显式指定后跳过自动脚本搜索并覆盖搜索结果",
+    )
+    parser.add_argument(
+        "--abc-search",
+        action=argparse.BooleanOptionalAction,
+        default=_env_bool("DPM_ABC_SEARCH", True),
+        help="默认流程先搜索/复用 ABC 脚本（关闭后回到标准 abc 或显式 --abc-pass/--abc-script）",
+    )
+    parser.add_argument(
+        "--force-abc-search",
+        action=argparse.BooleanOptionalAction,
+        default=_env_bool("DPM_FORCE_ABC_SEARCH", False),
+        help="忽略缓存，强制重新搜索 ABC 脚本",
+    )
+    parser.add_argument(
+        "--abc-search-dir",
+        type=Path,
+        default=_env_path("DPM_ABC_SEARCH_DIR", "") if _env_text("DPM_ABC_SEARCH_DIR", "") else None,
+        help="ABC 搜索缓存目录；默认 build/asic/abc_search",
+    )
+    parser.add_argument(
+        "--abc-search-metric",
+        choices=("place", "synth"),
+        default=_env_text("DPM_ABC_SEARCH_METRIC", "place"),
+        help="ABC 搜索候选评估指标",
+    )
+    parser.add_argument(
+        "--abc-search-iters",
+        type=int,
+        default=_env_int("DPM_ABC_SEARCH_ITERS", 40),
+        help="ABC 搜索退火迭代次数",
+    )
+    parser.add_argument(
+        "--abc-search-seed",
+        type=int,
+        default=_env_int("DPM_ABC_SEARCH_SEED", 1),
+        help="ABC 搜索随机种子",
+    )
+    parser.add_argument(
+        "--abc-search-initial-ops",
+        type=int,
+        default=_env_int("DPM_ABC_SEARCH_INITIAL_OPS", 3),
+        help="ABC 搜索随机种子的操作数",
+    )
+    parser.add_argument(
+        "--abc-search-temperature",
+        type=float,
+        default=_env_float("DPM_ABC_SEARCH_TEMPERATURE", 0.03),
+        help="ABC 搜索退火初始温度",
+    )
+    parser.add_argument(
+        "--abc-search-revert-after",
+        type=int,
+        default=_env_int("DPM_ABC_SEARCH_REVERT_AFTER", 15),
+        help="ABC 搜索连续变差多少次后回退",
+    )
+    parser.add_argument(
+        "--abc-search-max-body",
+        type=int,
+        default=_env_int("DPM_ABC_SEARCH_MAX_BODY", 30),
+        help="ABC 候选脚本最大操作数",
+    )
+    parser.add_argument(
+        "--abc-search-area-weight",
+        type=float,
+        default=_env_float("DPM_ABC_SEARCH_AREA_WEIGHT", 1e-4),
+        help="ABC 搜索目标函数中每 um² 折算的时序价值",
+    )
+    parser.add_argument(
+        "--abc-search-target-wns",
+        type=float,
+        default=_env_float("DPM_ABC_SEARCH_TARGET_WNS", 0.1),
+        help="ABC 搜索目标 ss setup WNS（ns）",
+    )
+    parser.add_argument(
+        "--abc-search-target-penalty",
+        type=float,
+        default=_env_float("DPM_ABC_SEARCH_TARGET_PENALTY", 2.0),
+        help="ABC 搜索低于目标 WNS 时的额外扣分",
+    )
+    parser.add_argument(
+        "--abc-search-timeout",
+        type=float,
+        default=_env_float("DPM_ABC_SEARCH_TIMEOUT", 180.0),
+        help="ABC 搜索单次 Yosys/OpenROAD 评估超时秒数",
+    )
+    parser.add_argument(
+        "--abc-search-candidate-script",
+        type=Path,
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="额外的 ABC 搜索种子脚本（可重复；覆盖 DPM_ABC_SEARCH_CANDIDATE_SCRIPTS）",
+    )
+    parser.add_argument(
+        "--top-abc-pass",
+        choices=("abc", "abc_new"),
+        default=_env_text("DPM_TOP_ABC_PASS", "abc"),
+        help="顶层 HD 逻辑的 ABC pass：abc（默认）或 abc_new",
+    )
+    parser.add_argument(
+        "--top-abc-script",
+        type=Path,
+        default=_env_path("DPM_TOP_ABC_SCRIPT", "") if _env_text("DPM_TOP_ABC_SCRIPT", "") else None,
+        help="顶层 HD 的 ABC 脚本文件；省略时用该 pass 的默认脚本",
     )
     parser.add_argument(
         "--padframe",
@@ -685,6 +848,82 @@ def apply_options(args: argparse.Namespace, paths: RepoPaths | None = None) -> t
     os.environ["DPM_MACRO_DENSITY"] = str(args.macro_density)
     assert args.macro_abc_target_scale > 0.0, f"--macro-abc-target-scale 必须 > 0，收到 {args.macro_abc_target_scale}"
     os.environ["DPM_MACRO_ABC_TARGET_SCALE"] = str(args.macro_abc_target_scale)
+
+    # ABC 搜索：默认优先搜索/复用缓存脚本；显式 --abc-pass/--abc-script
+    # （或对应的 DPM_ABC_* 环境变量）视为人工覆盖，跳过自动搜索。
+    assert args.abc_search_iters >= 0, f"--abc-search-iters 必须 >= 0，收到 {args.abc_search_iters}"
+    assert args.abc_search_initial_ops >= 1, f"--abc-search-initial-ops 必须 >= 1，收到 {args.abc_search_initial_ops}"
+    assert args.abc_search_temperature > 0.0, f"--abc-search-temperature 必须 > 0，收到 {args.abc_search_temperature}"
+    assert args.abc_search_revert_after >= 0, f"--abc-search-revert-after 必须 >= 0，收到 {args.abc_search_revert_after}"
+    assert args.abc_search_max_body >= 1, f"--abc-search-max-body 必须 >= 1，收到 {args.abc_search_max_body}"
+    assert args.abc_search_area_weight >= 0.0, f"--abc-search-area-weight 必须 >= 0，收到 {args.abc_search_area_weight}"
+    assert args.abc_search_target_penalty >= 0.0, f"--abc-search-target-penalty 必须 >= 0，收到 {args.abc_search_target_penalty}"
+    assert args.abc_search_timeout > 0.0, f"--abc-search-timeout 必须 > 0，收到 {args.abc_search_timeout}"
+    env_abc_pass = _env_text("DPM_ABC_PASS", "")
+    env_abc_script = _env_text("DPM_ABC_SCRIPT", "")
+    abc_pass = args.abc_pass if args.abc_pass is not None else (env_abc_pass or None)
+    abc_script = args.abc_script if args.abc_script is not None else (Path(env_abc_script).expanduser() if env_abc_script else None)
+    explicit_abc = abc_pass is not None or abc_script is not None
+    assert not (
+        args.force_abc_search and not args.abc_search
+    ), "--force-abc-search 需要启用 --abc-search（不能与 --no-abc-search 同时使用）"
+    assert not (
+        args.force_abc_search and explicit_abc
+    ), "--force-abc-search 不能与显式 --abc-pass/--abc-script（或 DPM_ABC_PASS/DPM_ABC_SCRIPT）同时使用"
+    os.environ["DPM_ABC_SEARCH"] = "1" if args.abc_search else "0"
+    os.environ["DPM_FORCE_ABC_SEARCH"] = "1" if args.force_abc_search else "0"
+    assert args.abc_search_metric in ("place", "synth"), f"--abc-search-metric 必须是 place/synth，收到 {args.abc_search_metric!r}"
+    os.environ["DPM_ABC_SEARCH_METRIC"] = args.abc_search_metric
+    os.environ["DPM_ABC_SEARCH_ITERS"] = str(args.abc_search_iters)
+    os.environ["DPM_ABC_SEARCH_SEED"] = str(args.abc_search_seed)
+    os.environ["DPM_ABC_SEARCH_INITIAL_OPS"] = str(args.abc_search_initial_ops)
+    os.environ["DPM_ABC_SEARCH_TEMPERATURE"] = str(args.abc_search_temperature)
+    os.environ["DPM_ABC_SEARCH_REVERT_AFTER"] = str(args.abc_search_revert_after)
+    os.environ["DPM_ABC_SEARCH_MAX_BODY"] = str(args.abc_search_max_body)
+    os.environ["DPM_ABC_SEARCH_AREA_WEIGHT"] = str(args.abc_search_area_weight)
+    os.environ["DPM_ABC_SEARCH_TARGET_WNS"] = str(args.abc_search_target_wns)
+    os.environ["DPM_ABC_SEARCH_TARGET_PENALTY"] = str(args.abc_search_target_penalty)
+    os.environ["DPM_ABC_SEARCH_TIMEOUT"] = str(args.abc_search_timeout)
+    if args.abc_search_dir is not None:
+        search_dir = args.abc_search_dir.expanduser()
+        search_root = paths.root if paths is not None else Path.cwd()
+        os.environ["DPM_ABC_SEARCH_DIR"] = str((search_dir if search_dir.is_absolute() else search_root / search_dir).resolve())
+    candidate_scripts = (
+        list(args.abc_search_candidate_script) if args.abc_search_candidate_script else _env_path_list("DPM_ABC_SEARCH_CANDIDATE_SCRIPTS")
+    )
+    resolved_candidate_scripts: list[str] = []
+    for candidate in candidate_scripts:
+        candidate = candidate.expanduser()
+        assert candidate.is_file(), f"--abc-search-candidate-script 指向的文件不存在：{candidate}"
+        resolved_candidate_scripts.append(str(candidate.resolve()))
+    if resolved_candidate_scripts:
+        os.environ["DPM_ABC_SEARCH_CANDIDATE_SCRIPTS"] = os.pathsep.join(resolved_candidate_scripts)
+    else:
+        os.environ.pop("DPM_ABC_SEARCH_CANDIDATE_SCRIPTS", None)
+    if explicit_abc:
+        os.environ["DPM_ABC_PASS"] = abc_pass or "abc"
+        if abc_script is None:
+            os.environ.pop("DPM_ABC_SCRIPT", None)
+        else:
+            script = abc_script.expanduser()
+            assert script.is_file(), f"--abc-script 指向的文件不存在：{script}"
+            os.environ["DPM_ABC_SCRIPT"] = str(script.resolve())
+        os.environ["DPM_ABC_AUTO_SEARCH"] = "0"
+    elif args.abc_search:
+        os.environ["DPM_ABC_AUTO_SEARCH"] = "1"
+        os.environ.pop("DPM_ABC_PASS", None)
+        os.environ.pop("DPM_ABC_SCRIPT", None)
+    else:
+        os.environ["DPM_ABC_AUTO_SEARCH"] = "0"
+        os.environ["DPM_ABC_PASS"] = "abc"
+        os.environ.pop("DPM_ABC_SCRIPT", None)
+    os.environ["DPM_TOP_ABC_PASS"] = args.top_abc_pass
+    if args.top_abc_script is None:
+        os.environ.pop("DPM_TOP_ABC_SCRIPT", None)
+    else:
+        top_script = args.top_abc_script.expanduser()
+        assert top_script.is_file(), f"--top-abc-script 指向的文件不存在：{top_script}"
+        os.environ["DPM_TOP_ABC_SCRIPT"] = str(top_script.resolve())
     os.environ["DPM_PLACE_DENSITY"] = str(args.place_density)
     if args.sdc is not None:
         sdc = args.sdc

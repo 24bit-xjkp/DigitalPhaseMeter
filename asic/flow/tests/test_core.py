@@ -30,6 +30,27 @@ FLOW_ENV_KEYS = (
     "DPM_MACRO_UTILIZATION",
     "DPM_MACRO_DENSITY",
     "DPM_MACRO_ABC_TARGET_SCALE",
+    "DPM_ABC_PASS",
+    "DPM_ABC_SCRIPT",
+    "DPM_ABC_SEARCH",
+    "DPM_FORCE_ABC_SEARCH",
+    "DPM_ABC_AUTO_SEARCH",
+    "DPM_ABC_SEARCH_DIR",
+    "DPM_ABC_SEARCH_METRIC",
+    "DPM_ABC_SEARCH_ITERS",
+    "DPM_ABC_SEARCH_SEED",
+    "DPM_ABC_SEARCH_INITIAL_OPS",
+    "DPM_ABC_SEARCH_TEMPERATURE",
+    "DPM_ABC_SEARCH_REVERT_AFTER",
+    "DPM_ABC_SEARCH_MAX_BODY",
+    "DPM_ABC_SEARCH_AREA_WEIGHT",
+    "DPM_ABC_SEARCH_TARGET_WNS",
+    "DPM_ABC_SEARCH_TARGET_PENALTY",
+    "DPM_ABC_SEARCH_TIMEOUT",
+    "DPM_ABC_SEARCH_CANDIDATE_SCRIPTS",
+    "DPM_ABC_SEARCH_NO_BASELINE",
+    "DPM_TOP_ABC_PASS",
+    "DPM_TOP_ABC_SCRIPT",
     "DPM_PLACE_DENSITY",
     "DPM_SDC",
     "DPM_GRT_ADJUSTMENT",
@@ -352,6 +373,25 @@ def test_parser_defaults_and_stage_choices(tmp_path: Path, monkeypatch: pytest.M
     assert args.macro_utilization == 60
     assert args.macro_density == 0.58
     assert args.macro_abc_target_scale == 1.7
+    assert args.abc_pass is None
+    assert args.abc_script is None
+    assert args.abc_search is True
+    assert args.force_abc_search is False
+    assert args.abc_search_dir is None
+    assert args.abc_search_metric == "place"
+    assert args.abc_search_iters == 40
+    assert args.abc_search_seed == 1
+    assert args.abc_search_initial_ops == 3
+    assert args.abc_search_temperature == 0.03
+    assert args.abc_search_revert_after == 15
+    assert args.abc_search_max_body == 30
+    assert args.abc_search_area_weight == 1e-4
+    assert args.abc_search_target_wns == 0.1
+    assert args.abc_search_target_penalty == 2.0
+    assert args.abc_search_timeout == 180.0
+    assert args.abc_search_candidate_script is None
+    assert args.top_abc_pass == "abc"
+    assert args.top_abc_script is None
     assert args.place_density == 0.60
     assert args.sdc is None
     assert args.padframe is False
@@ -486,6 +526,84 @@ def test_dsp_freq_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
             read_dsp_freq_mhz()
 
 
+def test_apply_abc_pass_and_script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_flow_env(monkeypatch)
+    script = tmp_path / "macro.abc"
+    script.write_text("&st\n", encoding="utf-8")
+    top_script = tmp_path / "top.abc"
+    top_script.write_text("strash\n", encoding="utf-8")
+    paths = RepoPaths(tmp_path)
+
+    args = build_parser().parse_args(
+        ["--abc-pass", "abc_new", "--abc-script", str(script), "--top-abc-pass", "abc_new", "--top-abc-script", str(top_script)]
+    )
+    apply_options(args, paths)
+    assert os.environ["DPM_ABC_PASS"] == "abc_new"
+    assert os.environ["DPM_ABC_SCRIPT"] == str(script.resolve())
+    assert os.environ["DPM_ABC_AUTO_SEARCH"] == "0"
+    assert os.environ["DPM_ABC_SEARCH"] == "1"
+    assert os.environ["DPM_TOP_ABC_PASS"] == "abc_new"
+    assert os.environ["DPM_TOP_ABC_SCRIPT"] == str(top_script.resolve())
+
+
+def test_apply_abc_script_missing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_flow_env(monkeypatch)
+    args = build_parser().parse_args(["--abc-script", str(tmp_path / "missing.abc")])
+    with pytest.raises(AssertionError, match="不存在"):
+        apply_options(args, RepoPaths(tmp_path))
+
+
+def test_apply_abc_search_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_flow_env(monkeypatch)
+    seed = tmp_path / "seed.abc"
+    seed.write_text("&st\n", encoding="utf-8")
+    paths = RepoPaths(tmp_path)
+    args = build_parser().parse_args(
+        [
+            "--abc-search-iters",
+            "5",
+            "--abc-search-seed",
+            "7",
+            "--force-abc-search",
+            "--abc-search-metric",
+            "synth",
+            "--abc-search-dir",
+            "cache_dir",
+            "--abc-search-candidate-script",
+            str(seed),
+        ]
+    )
+    apply_options(args, paths)
+    assert os.environ["DPM_ABC_SEARCH"] == "1"
+    assert os.environ["DPM_ABC_AUTO_SEARCH"] == "1"
+    assert os.environ["DPM_FORCE_ABC_SEARCH"] == "1"
+    assert os.environ["DPM_ABC_SEARCH_ITERS"] == "5"
+    assert os.environ["DPM_ABC_SEARCH_SEED"] == "7"
+    assert os.environ["DPM_ABC_SEARCH_METRIC"] == "synth"
+    assert os.environ["DPM_ABC_SEARCH_DIR"] == str((tmp_path / "cache_dir").resolve())
+    assert os.environ["DPM_ABC_SEARCH_CANDIDATE_SCRIPTS"] == str(seed.resolve())
+    assert "DPM_ABC_PASS" not in os.environ
+    assert "DPM_ABC_SCRIPT" not in os.environ
+
+
+def test_apply_abc_search_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_flow_env(monkeypatch)
+    apply_options(build_parser().parse_args(["--no-abc-search"]), RepoPaths(tmp_path))
+    assert os.environ["DPM_ABC_SEARCH"] == "0"
+    assert os.environ["DPM_ABC_AUTO_SEARCH"] == "0"
+    assert os.environ["DPM_ABC_PASS"] == "abc"
+    assert "DPM_ABC_SCRIPT" not in os.environ
+
+
+def test_apply_force_search_rejects_explicit_abc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_flow_env(monkeypatch)
+    script = tmp_path / "macro.abc"
+    script.write_text("&st\n", encoding="utf-8")
+    args = build_parser().parse_args(["--force-abc-search", "--abc-script", str(script)])
+    with pytest.raises(AssertionError, match="不能与显式"):
+        apply_options(args, RepoPaths(tmp_path))
+
+
 def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     clear_flow_env(monkeypatch)
     pdk, freq = apply_options(build_parser().parse_args([]), RepoPaths(tmp_path))
@@ -500,6 +618,23 @@ def test_apply_options_exports_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert os.environ["DPM_MACRO_UTILIZATION"] == "60"
     assert os.environ["DPM_MACRO_DENSITY"] == "0.58"
     assert os.environ["DPM_MACRO_ABC_TARGET_SCALE"] == "1.7"
+    assert os.environ["DPM_ABC_SEARCH"] == "1"
+    assert os.environ["DPM_ABC_AUTO_SEARCH"] == "1"
+    assert os.environ["DPM_FORCE_ABC_SEARCH"] == "0"
+    assert os.environ["DPM_ABC_SEARCH_METRIC"] == "place"
+    assert os.environ["DPM_ABC_SEARCH_ITERS"] == "40"
+    assert os.environ["DPM_ABC_SEARCH_SEED"] == "1"
+    assert os.environ["DPM_ABC_SEARCH_INITIAL_OPS"] == "3"
+    assert os.environ["DPM_ABC_SEARCH_TEMPERATURE"] == "0.03"
+    assert os.environ["DPM_ABC_SEARCH_REVERT_AFTER"] == "15"
+    assert os.environ["DPM_ABC_SEARCH_MAX_BODY"] == "30"
+    assert os.environ["DPM_ABC_SEARCH_AREA_WEIGHT"] == "0.0001"
+    assert os.environ["DPM_ABC_SEARCH_TARGET_WNS"] == "0.1"
+    assert os.environ["DPM_ABC_SEARCH_TARGET_PENALTY"] == "2.0"
+    assert os.environ["DPM_ABC_SEARCH_TIMEOUT"] == "180.0"
+    assert "DPM_ABC_PASS" not in os.environ
+    assert "DPM_ABC_SCRIPT" not in os.environ
+    assert "DPM_ABC_SEARCH_CANDIDATE_SCRIPTS" not in os.environ
     assert os.environ["DPM_PLACE_DENSITY"] == "0.6"
     assert os.environ["DPM_SDC"] == str((tmp_path / "asic/openroad/dpm_asic.sdc").resolve())
     assert os.environ["DPM_PLACE_RESYNTH_ITERS"] == "2"

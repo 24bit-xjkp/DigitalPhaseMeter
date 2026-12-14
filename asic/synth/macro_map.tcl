@@ -36,6 +36,28 @@ set ABC_D_PS [expr {round($DSP_PERIOD_PS * $ABC_TARGET_SCALE)}]
 
 set HS_SYNTH_LIB build/asic/sky130_fd_sc_hs__ss_100C_1v60_synth.lib
 set HS_CONSTR    asic/synth/abc_macro.constr
+
+# 可选：用外部搜索得到的 ABC 脚本替换默认脚本。
+#   DPM_ABC_PASS=abc      -> 标准 abc pass，脚本用 BLIF/ABC 命令（strash; ...; map）
+#   DPM_ABC_PASS=abc_new  -> GIA/ABC9 前端，脚本用 GIA 命令（&st; &syn2; ...; &if ...）
+# DPM_ABC_SCRIPT 为空时保持原来的 Yosys 默认 ABC 脚本，兼容既有流程。
+set ABC_PASS abc
+if {[info exists ::env(DPM_ABC_PASS)] && [string trim $::env(DPM_ABC_PASS)] ne ""} {
+    set ABC_PASS [string trim $::env(DPM_ABC_PASS)]
+}
+if {[lsearch -exact {abc abc_new} $ABC_PASS] < 0} {
+    error "DPM_ABC_PASS 必须是 abc 或 abc_new，收到 $ABC_PASS"
+}
+set ABC_SCRIPT ""
+if {[info exists ::env(DPM_ABC_SCRIPT)] && [string trim $::env(DPM_ABC_SCRIPT)] ne ""} {
+    set ABC_SCRIPT [string trim $::env(DPM_ABC_SCRIPT)]
+}
+set ABC_EXTRA_ARGS ""
+if {$ABC_SCRIPT ne ""} {
+    # 文件名可能含空格；`+...` 是 Yosys 的内联 ABC 命令行形式（分号分隔
+    # 命令、逗号替换为空格），两种形式都要用双引号保护后交给 Yosys。
+    set ABC_EXTRA_ARGS " -script \"$ABC_SCRIPT\""
+}
 puts "==> PhaseMeter 硬宏：HS 库，dspClock ${DSP_FREQ_MHZ}MHz（${DSP_PERIOD_PS}ps）-> ABC -D ${ABC_D_PS}ps（${ABC_TARGET_SCALE}x）"
 
 yosys "select -clear"
@@ -46,8 +68,14 @@ yosys "clockgate -liberty $HS_SYNTH_LIB -min_net_size 2"
 yosys "dfflibmap -liberty $HS_SYNTH_LIB"
 yosys "read_liberty -lib $HS_SYNTH_LIB"
 
-# 组合逻辑映射；-D 用上面按比例放大的目标。
-yosys "abc -liberty $HS_SYNTH_LIB -constr $HS_CONSTR -D $ABC_D_PS"
+# 组合逻辑映射；-D 用上面按比例放大的目标。默认仍走标准 abc；搜索器可以
+# 通过 DPM_ABC_PASS/DPM_ABC_SCRIPT 换成 abc_new + GIA 脚本。
+yosys "$ABC_PASS -liberty $HS_SYNTH_LIB -constr $HS_CONSTR -D $ABC_D_PS$ABC_EXTRA_ARGS"
+yosys "select -clear"
+
+# abc_new（GIA/ABC9 前端）会在网表里留下 $auto$rtlil_bufnorm 之类的内部
+# 缓冲节点，由 opt_clean 折掉；标准 abc 路径这一步是 no-op。
+yosys "opt_clean"
 yosys "select -clear"
 
 # 常量接到 HS 的 conb_1（HI/LO），宏内部不出现 HD 单元。

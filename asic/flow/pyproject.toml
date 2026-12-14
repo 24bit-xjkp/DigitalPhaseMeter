@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 dpm-asic-flow = "dpm_asic_flow.cli:main"
+dpm-asic-abc-search = "dpm_asic_flow.abc_search:main"
 dpm-prepare-pdk = "dpm_asic_flow.prepare_pdk:main"
 dpm-asic-signoff = "dpm_asic_flow.signoff:main"
 
