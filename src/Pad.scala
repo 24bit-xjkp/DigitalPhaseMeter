@@ -13,7 +13,7 @@ class Sky130GpioOvtV2(using cfg: Config) extends ExtModule:
         val SLEW_CTL, IB_MODE_SEL = UInt(2.W)
         val DM = UInt(3.W)
     }))
-    val inout = FlatIO(new Bundle { val PAD = Analog((1.W)) })
+    val inout = FlatIO(new Bundle { val PAD = Analog(1.W) })
     val output = FlatIO(Output(new Bundle { val IN, TIE_HI_ESD, TIE_LO_ESD = Bool() }))
 
 object Gpio:

@@ -73,7 +73,7 @@ class DspCounter(val cntWidth: Int = 48)(using val cfg: Config) extends Module:
                     val (cnt, wrap) = withReset(lowClear) { Counter(carryIn, cntBlockN) }
                     val (carry, clear) = (RegNext(wrap), RegNext(clearIn))
                     (carry, clear, Cat(cnt, cntBlocks))
-        io.value := cntBlocks.asUInt.take(cntWidth)
+        io.value := cntBlocks
 
     cfg.platform match
         case Platform.FPGA => genCounter(true)

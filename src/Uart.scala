@@ -2,6 +2,7 @@ package DigitalPhaseMeter
 
 import chisel3.*
 import chisel3.experimental.noPrefix
+import chisel3.experimental.prefix
 import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
@@ -49,7 +50,7 @@ class UartRx(using val cfg: Config) extends Module:
     val io = IO(new Bundle:
         val sig = Input(Bool())
         val data = ValidIO(UInt(8.W)))
-    private val pipeline = noPrefix(MyShiftRegisters(io.sig, 3, true.B))
+    private val pipeline = noPrefix { MyShiftRegisters(io.sig, 3, true.B) }
     private val sig = pipeline.last
     private val divider = cfg.clockFrequency.toDouble / cfg.uartBaudRate / overSample
     private val trigger = dontTouch(WireInit(ClockDivider(divider, true.B, mantissaWidth)))
@@ -59,9 +60,7 @@ class UartRx(using val cfg: Config) extends Module:
     private val state = RegInit(sIdle)
     private val isIdle = dontTouch(state === sIdle)
 
-    private val (sampleCnt, sampleCntOverflow) = Counter(0 until overSample, trigger, isIdle)
-    sampleCnt.suggestName("sampleCnt")
-    sampleCntOverflow.suggestName("sampleCntOverflow")
+    private val (sampleCnt, sampleCntOverflow) = prefix("sampleCnt") { Counter(0 until overSample, trigger, isIdle) }
     private def genSample =
         val samples = Reg(Vec(3, Bool()))
         val middleIndex = overSample / 2 - 1

@@ -3,6 +3,7 @@ package DigitalPhaseMeter
 import chisel3.*
 import chisel3.experimental.BundleLiterals.AddBundleLiteralConstructor
 import chisel3.experimental.dataview.RecordUpcastable
+import chisel3.experimental.prefix
 import chisel3.util.*
 
 /** 控制器输入负载
@@ -71,7 +72,7 @@ class Controller(using val cfg: Config) extends Module:
     private val forceStop = CdcToggleHandShake.send(phaseMeter.io.forceStop)
 
     private val gateCntClear = Reg(Bool())
-    private val (gateCnt, _) = Counter(0 to (1 << cfg.gateCntWidth) - 1, true.B, gateCntClear)
+    private val (gateCnt, _) = prefix("gateCnt") { Counter(0 to (1 << cfg.gateCntWidth) - 1, true.B, gateCntClear) }
     private val targetGate = Reg(UInt(cfg.gateCntWidth.W))
     private val targetGateMet = gateCnt === targetGate
 

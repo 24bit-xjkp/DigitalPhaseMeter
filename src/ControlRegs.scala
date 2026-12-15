@@ -113,8 +113,7 @@ class ControlRegs(val addrWidth: Int = 32, val dataWidth: Int = 32)(using val cf
     private val resultValid = RegInit(false.B)
     private val lostCnt = Counter(1 << 16)
     // 最新一条结果的 4 个字（记录序号在锁存时取当时的 `seq`，随后 `seq` 自增）
-    private class ResultBundle extends ControllerOutPayload():
-        val seqCnt = UInt(16.W)
+    private class ResultBundle extends ControllerOutPayload { val seqCnt = UInt(16.W) }
     private val result = RegInit(ResultBundle().Lit(_.seqCnt -> 0.U))
     // 下一条结果的记录序号：与结果寄存器分开保存，锁存时先取旧值再自增（首条结果序号为 0）
     private val seq = Counter(1 << 16)

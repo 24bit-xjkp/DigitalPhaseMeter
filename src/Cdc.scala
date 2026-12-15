@@ -1,8 +1,9 @@
 package DigitalPhaseMeter
 
+import scala.util.chaining.*
+
 import chisel3.*
 import chisel3.experimental.AffectsChiselPrefix
-import scala.util.chaining.*
 
 /** 单 bit 电平的跨时钟域握手
   *
@@ -16,11 +17,9 @@ object CdcToggleHandShake:
         private val toggleHandShaker = RegInit(false.B)
         def send() = toggleHandShaker := !toggleHandShaker
 
-    object Sender:
-        given Conversion[Sender, Bool] = _.toggleHandShaker
+    object Sender { given Conversion[Sender, Bool] = _.toggleHandShaker }
 
-    def send(sig: Bool) =
-        Sender().tap(sig := _)
+    def send(sig: Bool) = Sender().tap(sig := _)
 
 /** 准静态单 bit 电平的跨时钟域同步
   *

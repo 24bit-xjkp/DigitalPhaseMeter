@@ -1,6 +1,7 @@
 package DigitalPhaseMeter
 
 import chisel3.*
+import chisel3.experimental.prefix
 import chisel3.ltl.AssertProperty
 import chisel3.ltl.Sequence.BoolSequence
 import chisel3.util.*
@@ -55,9 +56,7 @@ class UartSlave(using val cfg: Config) extends Module:
         addr := rxData.bits.take(4)
         strb := rxData.bits.head(4)
     private val byteCntEnable = WireDefault(false.B)
-    private val (byteCnt, byteCntOverflow) = Counter(0 until 4, byteCntEnable, isIdle)
-    byteCnt.suggestName("byteCnt")
-    byteCntOverflow.suggestName("byteCntOverflow")
+    private val (byteCnt, byteCntOverflow) = prefix("byteCnt") { Counter(0 until 4, byteCntEnable, isIdle) }
 
     private val isWr = state === sWr
     private val wrValid = RegInit(false.B)
