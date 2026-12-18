@@ -22,13 +22,14 @@ for _, file in ipairs(os.files("*.cppm")) do
     target(name .. "Common", function ()
         set_kind("object")
         set_policy("build.c++.modules", true)
+        add_packages("verilator")
         add_packages("verilator_utils", { components = "main" })
         add_packages("doctest_module", { components = "core" })
         add_files(file, { public = true })
         on_config(function (target)
-            local verilator_root = target:pkgenvs()["VERILATOR_ROOT"]
-            if verilator_root then
-                target:add("includedirs", path.join(verilator_root, "include"))
+            local verilator = target:pkg("verilator")
+            if verilator then
+                target:add("includedirs", path.join(verilator:installdir(), "include"))
             end
         end)
     end)
