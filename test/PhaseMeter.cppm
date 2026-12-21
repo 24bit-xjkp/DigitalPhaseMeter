@@ -84,7 +84,7 @@ export namespace phase_meter_test
     /// 空转若干高速周期
     [[nodiscard]] task<void> wait_cycles(const port_t& port, std::size_t cycles)
     {
-        for(auto cycle{0zu}; cycle != cycles; ++cycle) { co_await wait_verify(port.clock); }
+        co_await wait_verify(port.clock, cycles);
         co_return;
     }
 

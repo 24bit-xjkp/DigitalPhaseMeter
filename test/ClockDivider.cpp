@@ -4,9 +4,6 @@ import verilator_utils.full;
 #include <ClockDividerVerilator.h>
 #include <verilator_bwd.hpp>
 
-#include <cstddef>
-#include <vector>
-
 // ClockDivider 是一个「分频脉冲发生器」：输出在每个分频周期的最后一个输入时钟周期
 // 拉高一次，宽度恰好一个输入时钟周期。生成入口 EmitClockDivider 固定
 // divider = 33.333、mantissaWidth = 4，因此本测试针对这一份 RTL 设计激励。
@@ -77,10 +74,10 @@ TEST_SUITE("ClockDivider")
 
             // 每个上升沿（评估完成后）采样输出，记录输出为高时的周期序号。
             // 多采两个分频周期的脉冲，才能得到下面要检查的完整抖动序列。
-            constexpr std::size_t periods_to_check{dither_period * 2zu};
+            constexpr static std::size_t periods_to_check{dither_period * 2zu};
             // 正常情况下 32 个分频周期约 1078 个输入时钟；给两倍余量，同时避免
             // 输出被改坏（永不产生脉冲）时无限挂住仿真
-            constexpr std::size_t max_cycles{periods_to_check * long_period_cycles * 2zu};
+            constexpr static std::size_t max_cycles{periods_to_check * long_period_cycles * 2zu};
             std::vector<std::size_t> high_cycles;
             for(auto cycle{0zu}; cycle != max_cycles && high_cycles.size() <= periods_to_check; ++cycle)
             {
@@ -113,7 +110,7 @@ TEST_SUITE("ClockDivider")
             // 4 位尾数累加器每 16 个周期进 5 次位，两个完整的尾数周期里恰好有
             // 10 个长周期、22 个短周期，总和 32 × 33 + 10 个输入时钟周期。
             // 平均分频比 = 33 + 5/16 = 33.3125，与 33.333 的差小于 1 个尾数 LSB。
-            constexpr auto expected_long_periods{periods_to_check * mantissa_step / dither_period};
+            constexpr static auto expected_long_periods{periods_to_check * mantissa_step / dither_period};
             CHECK_EQ(long_periods, expected_long_periods);
             CHECK_EQ(short_periods, periods_to_check - expected_long_periods);
             const auto total_cycles{high_cycles.back() - high_cycles.front()};

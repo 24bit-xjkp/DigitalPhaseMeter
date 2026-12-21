@@ -85,6 +85,33 @@ argument-hint: '要测试的模块或用例（如 Controller 的相位测量精�
   公共用例把这个拍数作为参数传入（当前 15），FPGA 传 1；`PhaseMeterA` 的 forceStop 用例同样要
   把 `clear_latency` 设成 `asicDspCounterPipeline - 1`（当前 15）来延长清零观测窗口。
 
+## 测试代码风格
+
+- **标准库头文件交给模块导入**：`import verilator_utils.full;` 已经导出 `std` 与 `std.compat`，
+  测试文件不需要再 `#include` C++ 标准库头文件（`<array>`、`<cstddef>`、`<cstdint>`、`<cstdlib>`、
+  `<cmath>`、`<format>`、`<optional>`、`<vector>` 等）。除 Verilator 前后置头、Verilator 生成头与
+  `"doctest_macros.hpp"` 外不再保留其他头文件；公共 `.cppm` 的全局模块片段同样只保留
+  `#include <doctest_macros.hpp>`。
+- **函数局部 `constexpr` 要加 `static`**：函数、lambda 与 `TEST_CASE` 体内的 `constexpr` 局部常量
+  写成 `constexpr static`（限定符顺序与仓库 `.clang-format` 一致），避免编译器把常量复制到栈上。
+  命名空间作用域的常量不需要 `static`。
+- **合并等价的等待语句**：同一时钟、同一评估阶段的连续等待要合并成一次带周期数的调用，例如
+
+  ```cpp
+  co_await wait_stimulate(port.clock, 3zu);
+  co_await wait_stimulate(port.clock);
+  ```
+
+  应写为
+
+  ```cpp
+  co_await wait_stimulate(port.clock, 4zu);
+  ```
+
+  固定次数且循环体只有等待的 `for` 循环改为一次 `wait_…(clock, N)`，条件追加的同类等待按总周期数
+  合并。跨不同时钟或不同边沿/评估阶段的等待（`wait_verify` 与 `wait_stimulate` 的默认阶段不同）
+  是否等价取决于当前时钟相位，不要仅凭周期数相加就合并。
+
 ## 运行入口
 
 用构建系统的运行入口运行测试目标（为什么必须走入口见仓库根目录 `AGENTS.md` 的"运行约定"）：

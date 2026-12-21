@@ -4,11 +4,6 @@ import verilator_utils.full;
 #include <UartTxVerilator.h>
 #include <verilator_bwd.hpp>
 
-#include <array>
-#include <cmath>
-#include <cstddef>
-#include <cstdlib>
-
 // UartTx 在 50MHz 主时钟下按 921600 波特率串行发送 8N1 帧：起始位 0、8 个数据位
 // （LSB 在前）、停止位 1。生成入口 EmitUartTx 使用 Config.default，时钟周期取
 // 20ns 正好对应 clockFrequency = 50MHz。
@@ -79,7 +74,7 @@ TEST_SUITE("UartTx")
             std::array<unsigned, 8> bits;
         };
 
-        constexpr std::array<frame_t, 3> frames{
+        constexpr static std::array<frame_t, 3> frames{
             frame_t{0xA5u, {1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u}},
             frame_t{0x5Au, {0u, 1u, 0u, 1u, 1u, 0u, 1u, 0u}},
             frame_t{0x00u, {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}},

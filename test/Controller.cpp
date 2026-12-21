@@ -146,7 +146,7 @@ namespace
      */
     [[nodiscard]] task<measurement_t> measure_once(port_t& port, const stimulus_t& option)
     {
-        constexpr std::uint64_t low{0};
+        constexpr static std::uint64_t low{0};
         port.io_sig_sig1 = low;
         port.io_sig_sig2 = low;
         port.io_in_valid = low;
@@ -304,7 +304,7 @@ namespace
         // 系统性偏差：上面的 ±1 周期容限恰好把它覆盖掉（本项目实际踩过一次——相位计数器
         // 的清零信号少延迟一拍，所有读数系统性偏小 1 个 DSP 周期，单测全绿）。
         const auto offset_cycle_round{static_cast<double>(std::lround(offset_cycles))};
-        constexpr verilator_utils::approx offset_cycle_tolerance{1e-9, 0};
+        constexpr static verilator_utils::approx offset_cycle_tolerance{1e-9, 0};
         if(offset_cycle_tolerance(offset_cycles) == offset_cycle_round) { CHECK_EQ(result.phase_cnt, theory_phase_cnt); }
     }
 
@@ -431,7 +431,7 @@ TEST_SUITE("Controller")
 
     TEST_CASE("the measurement window follows io.in.bits.targetGate")
     {
-        constexpr std::array gate_cnts{200zu, 500zu, 2000zu};
+        constexpr static std::array gate_cnts{200zu, 500zu, 2000zu};
         const stimulus_t option{
             .sig1_period = 400_ns,
             .sig1_high = 200_ns,
@@ -508,8 +508,8 @@ TEST_SUITE("Controller")
         // 实际电路里被测信号来自外部引脚或 PL 内 MMCM，与 50MHz 主时钟没有固定的频率/相位关系。
         // 这里用一组与两个时钟都不对齐的参数（周期 640ns 不是低速周期 20ns 的整数倍）驱动 io.sig，
         // 覆盖的就是「异步被测信号 → 测量核心采样链」这条通路本身。
-        constexpr femtosecond_t sig_period{640_ns};
-        constexpr femtosecond_t offset{160_ns};
+        constexpr static femtosecond_t sig_period{640_ns};
+        constexpr static femtosecond_t offset{160_ns};
         const stimulus_t option{
             .sig1_period = sig_period,
             .sig1_high = sig_period / 2zu,
@@ -548,7 +548,7 @@ TEST_SUITE("Controller")
         // 每个 sig2 上升沿都会翻转（旧实现），慢域每拍正好采样到偶数次翻转、电平恒定，
         // 停止响应送不到慢域，测量会一直停在 busy。修复后每个停止请求只翻转一次，
         // 即使 sig2 远快于慢时钟也能完成。
-        constexpr femtosecond_t sig2_period{10_ns};
+        constexpr static femtosecond_t sig2_period{10_ns};
         const stimulus_t option{
             .sig1_period = 400_ns,
             .sig1_high = 200_ns,
@@ -592,7 +592,7 @@ TEST_SUITE("Controller")
         // 启动后等 20 个低速时钟周期（400ns，此时 FSM 早已进入 measuring）再把
         // io.in.bits.targetGate 从大目标值改成 8：Controller 在启动的那一拍就把目标值锁存进
         // 自己的寄存器，本次测量必须按大目标值完成，测量中的改写不影响本次测量。
-        constexpr std::uint64_t changed_gate{8zu};
+        constexpr static std::uint64_t changed_gate{8zu};
         const stimulus_t option{
             .sig1_period = 400_ns,
             .sig1_high = 200_ns,
@@ -654,7 +654,7 @@ TEST_SUITE("Controller")
             port.io_in_valid = 0;
 
             // 等 50 个低速周期，让测量进入 sMeasuring（远小于 2000 的闸门目标）
-            for(auto cycle{0zu}; cycle != 50zu; ++cycle) { co_await wait_verify(port.clock); }
+            co_await wait_verify(port.clock, 50zu);
 
             // 一个低速周期宽的强制停止脉冲
             co_await wait_stimulate(port.clock);
@@ -686,7 +686,7 @@ TEST_SUITE("Controller")
             }
 
             // 控制器已回到 idle：再把目标闸门改小，启动第二次测量，必须正常完成
-            constexpr std::uint64_t second_gate{100zu};
+            constexpr static std::uint64_t second_gate{100zu};
             port.io_in_bits_target_gate = second_gate;
             co_await wait_stimulate(port.clock);
             port.io_in_valid = 1;

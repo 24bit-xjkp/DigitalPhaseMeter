@@ -4,11 +4,6 @@ import verilator_utils.full;
 #include <UartRxVerilator.h>
 #include <verilator_bwd.hpp>
 
-#include <array>
-#include <cstddef>
-#include <cstdlib>
-#include <format>
-
 // UartRx 在 50MHz 主时钟下按 921600 波特率接收 8N1 帧：起始位 0、8 个数据位
 // （LSB 在前）、停止位 1。生成入口 EmitUartRx 使用 Config.asic（UART 只出现在
 // ASIC 顶层），时钟周期取 20ns 正好对应 clockFrequency = 50MHz。
@@ -161,8 +156,8 @@ TEST_SUITE("UartRx")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr std::array<unsigned, 8> data_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
-        constexpr unsigned expected_byte{0xA5u};
+        constexpr static std::array<unsigned, 8> data_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
+        constexpr static unsigned expected_byte{0xA5u};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
@@ -173,8 +168,7 @@ TEST_SUITE("UartRx")
 
             co_await wait_stimulate(port.clock);
             port.reset = 0;
-            co_await wait_verify(port.clock);
-            if(idle_cycles != 0zu) { co_await wait_verify(port.clock, idle_cycles); }
+            co_await wait_verify(port.clock, idle_cycles + 1zu);
 
             // 从下降沿开始发送
             co_await wait_stimulate(port.clock);
@@ -214,17 +208,16 @@ TEST_SUITE("UartRx")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr std::array<unsigned, 8> first_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
-        constexpr std::array<unsigned, 8> second_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
-        constexpr unsigned first_byte{0xA5u};
-        constexpr unsigned second_byte{0x3Cu};
+        constexpr static std::array<unsigned, 8> first_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
+        constexpr static std::array<unsigned, 8> second_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
+        constexpr static unsigned first_byte{0xA5u};
+        constexpr static unsigned second_byte{0x3Cu};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
 
@@ -265,16 +258,15 @@ TEST_SUITE("UartRx")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr std::array<unsigned, 8> bad_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
-        constexpr std::array<unsigned, 8> good_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
-        constexpr unsigned good_byte{0x3Cu};
+        constexpr static std::array<unsigned, 8> bad_bits{1u, 0u, 1u, 0u, 0u, 1u, 0u, 1u};
+        constexpr static std::array<unsigned, 8> good_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
+        constexpr static unsigned good_byte{0x3Cu};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
             co_await wait_stimulate(port.clock);
@@ -314,15 +306,14 @@ TEST_SUITE("UartRx")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr std::array<unsigned, 8> data_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
-        constexpr unsigned expected_byte{0x3Cu};
+        constexpr static std::array<unsigned, 8> data_bits{0u, 0u, 1u, 1u, 1u, 1u, 0u, 0u};
+        constexpr static unsigned expected_byte{0x3Cu};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
             port.io_sig = 1;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
 

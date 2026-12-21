@@ -151,8 +151,7 @@ namespace
         }
         port.awvalid = 0;
         port.wvalid = 0;
-        co_await port.stimulate();
-        co_await port.stimulate();
+        co_await port.stimulate(2zu);
     }
 
     /// 整字写（全部字节选通）
@@ -488,10 +487,10 @@ TEST_CASE("MmcmDrpController：locked 异步电平同步后出现在 STATUS.b0")
     ctx.add_task([&] -> task<void> {
         co_await init_dut(port);
         port.locked = 0;
-        for(std::size_t i{0zu}; i != 8zu; ++i) { co_await port.stimulate(); }
+        co_await port.stimulate(8zu);
         unlocked = co_await axi_read(port, kStatus);
         port.locked = 1;
-        for(std::size_t i{0zu}; i != 8zu; ++i) { co_await port.stimulate(); }
+        co_await port.stimulate(8zu);
         locked = co_await axi_read(port, kStatus);
         co_await eval_finish();
     }());
@@ -661,7 +660,7 @@ TEST_CASE("MmcmDrpController：写地址与写数据分先后到达")
         // 先只送 AW，保持 4 拍后再送 W
         port.awaddr = ip_addr(kClkout1);
         port.awvalid = 1;
-        for(std::size_t i{0zu}; i != 4zu; ++i) { co_await port.stimulate(); }
+        co_await port.stimulate(4zu);
         aw_only = co_await axi_read(port, kClkout1);
         port.wdata = 0x1357u;
         port.wstrb = 0xF;
@@ -676,7 +675,7 @@ TEST_CASE("MmcmDrpController：写地址与写数据分先后到达")
         port.wdata = 0x2468u;
         port.wstrb = 0xF;
         port.wvalid = 1;
-        for(std::size_t i{0zu}; i != 4zu; ++i) { co_await port.stimulate(); }
+        co_await port.stimulate(4zu);
         w_only = co_await axi_read(port, kClkout1);
         port.awaddr = ip_addr(kClkout1);
         port.awvalid = 1;

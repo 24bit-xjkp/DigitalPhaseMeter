@@ -4,11 +4,6 @@ import verilator_utils.full;
 #include <UartSlaveVerilator.h>
 #include <verilator_bwd.hpp>
 
-#include <array>
-#include <cstddef>
-#include <cstdlib>
-#include <optional>
-
 // UartSlave 把 UART 上的 8N1 帧翻译成 AXI4-Lite 从口的内部命令总线：
 //   - 第一帧是控制帧：低 4 位是字节地址（省略末尾 2 位），高 4 位是 strb；
 //     strb 为 0 表示读，非 0 表示写。
@@ -94,7 +89,7 @@ namespace
                 co_await wait_stimulate(port.clock);
                 port.io_uart_rx = levels[bit];
             }
-            for(auto cycle{0zu}; cycle != bit_cycles; ++cycle) { co_await wait_verify(port.clock); }
+            co_await wait_verify(port.clock, bit_cycles);
         }
     }
 
@@ -204,15 +199,15 @@ TEST_SUITE("UartSlave")
         ctx.add_task(generate_clock(port.clock, period));
 
         // 控制帧高 4 位是 strb、低 4 位是字地址；随后 4 个数据字节 LSB 在前
-        constexpr unsigned first_control{0xF2u};  // strb = 0xF, addr = 0x2 → 字节地址 0x08
-        constexpr std::array<unsigned, 4> first_data{0x11u, 0x22u, 0x33u, 0x44u};
-        constexpr unsigned first_word{0x44332211u};
+        constexpr static unsigned first_control{0xF2u};  // strb = 0xF, addr = 0x2 → 字节地址 0x08
+        constexpr static std::array<unsigned, 4> first_data{0x11u, 0x22u, 0x33u, 0x44u};
+        constexpr static unsigned first_word{0x44332211u};
         // 最后一笔写的最高字节取 0x00：控制帧判断靠 rxData.bits 的高 4 位，
         // 若读命令错误地按空闲电平而不是「收到控制帧」触发，这个最高字节会被
         // 误当成读控制帧，响应发完后 rd_valid 会一直留在高电平。
-        constexpr unsigned second_control{0x3Fu};  // strb = 0x3, addr = 0xF → 字节地址 0x3C
-        constexpr std::array<unsigned, 4> second_data{0x11u, 0x22u, 0x33u, 0x00u};
-        constexpr unsigned second_word{0x00332211u};
+        constexpr static unsigned second_control{0x3Fu};  // strb = 0x3, addr = 0xF → 字节地址 0x3C
+        constexpr static std::array<unsigned, 4> second_data{0x11u, 0x22u, 0x33u, 0x00u};
+        constexpr static unsigned second_word{0x00332211u};
 
         // 发送控制帧和 4 个数据字节，返回 wr.valid 拉高前等待的周期数
         const auto send_write{[&](unsigned control, const std::array<unsigned, 4>& data) -> task<std::size_t> {
@@ -240,8 +235,7 @@ TEST_SUITE("UartSlave")
             port.io_rd_ready = 0;
             port.io_rdData = 0;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
 
@@ -324,10 +318,10 @@ TEST_SUITE("UartSlave")
         ctx.add_task(generate_clock(port.clock, period));
 
         // 读控制帧的 strb 恒为 0，低 4 位是字地址
-        constexpr unsigned first_control{0x04u};  // addr = 0x4 → 字节地址 0x10
-        constexpr unsigned first_word{0x44332211u};
-        constexpr unsigned second_control{0x0Eu};  // addr = 0xE → 字节地址 0x38
-        constexpr unsigned second_word{0x01020304u};
+        constexpr static unsigned first_control{0x04u};  // addr = 0x4 → 字节地址 0x10
+        constexpr static unsigned first_word{0x44332211u};
+        constexpr static unsigned second_control{0x0Eu};  // addr = 0xE → 字节地址 0x38
+        constexpr static unsigned second_word{0x01020304u};
 
         // 发送一笔读控制帧并等 rd.valid；返回等待的周期数
         const auto send_read{[&](unsigned control) -> task<std::size_t> {
@@ -348,8 +342,7 @@ TEST_SUITE("UartSlave")
             port.io_rd_ready = 0;  // 先压住读命令，验证 valid 与地址保持
             port.io_rdData = first_word;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
 
@@ -452,13 +445,13 @@ TEST_SUITE("UartSlave")
 
         ctx.add_task(generate_clock(port.clock, period));
 
-        constexpr unsigned read_control{0x02u};  // addr = 0x2 → 字节地址 0x08
-        constexpr unsigned read_word{0x12345678u};
-        constexpr unsigned write_control{0xB5u};  // strb = 0xB, addr = 0x5 → 字节地址 0x14
-        constexpr std::array<unsigned, 4> write_data{0x9Au, 0xBCu, 0xDEu, 0xF0u};
-        constexpr unsigned write_word{0xF0DEBC9Au};
-        constexpr unsigned last_read_control{0x0Fu};  // addr = 0xF → 字节地址 0x3C
-        constexpr unsigned last_read_word{0xA5A5A5A5u};
+        constexpr static unsigned read_control{0x02u};  // addr = 0x2 → 字节地址 0x08
+        constexpr static unsigned read_word{0x12345678u};
+        constexpr static unsigned write_control{0xB5u};  // strb = 0xB, addr = 0x5 → 字节地址 0x14
+        constexpr static std::array<unsigned, 4> write_data{0x9Au, 0xBCu, 0xDEu, 0xF0u};
+        constexpr static unsigned write_word{0xF0DEBC9Au};
+        constexpr static unsigned last_read_control{0x0Fu};  // addr = 0xF → 字节地址 0x3C
+        constexpr static unsigned last_read_word{0xA5A5A5A5u};
 
         const auto stimulate{[&] -> task<void> {
             port.reset = 1;
@@ -467,8 +460,7 @@ TEST_SUITE("UartSlave")
             port.io_rd_ready = 0;
             port.io_rdData = read_word;
 
-            co_await wait_stimulate(port.clock, 3zu);
-            co_await wait_stimulate(port.clock);
+            co_await wait_stimulate(port.clock, 4zu);
             port.reset = 0;
             co_await wait_verify(port.clock, 2zu);
 

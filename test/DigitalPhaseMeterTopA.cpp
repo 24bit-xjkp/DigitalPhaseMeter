@@ -30,10 +30,6 @@ import DigitalPhaseMeterTopCommon;
 #include <DigitalPhaseMeterTopAVerilator.h>
 #include <verilator_bwd.hpp>
 
-#include <array>
-#include <cstddef>
-#include <optional>
-
 namespace
 {
     using namespace verilator_utils;

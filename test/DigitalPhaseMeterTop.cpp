@@ -145,7 +145,6 @@ namespace
             }
             transport_.awaddr = ip_addr(offset);
             transport_.awvalid = 1;
-            co_await wait_verify(port_.clock);
             co_await port_.stimulate();
             transport_.awvalid = 0;
 
@@ -158,7 +157,6 @@ namespace
             transport_.wdata = data;
             transport_.wstrb = strb;
             transport_.wvalid = 1;
-            co_await wait_verify(port_.clock);
             co_await port_.stimulate();
             transport_.wvalid = 0;
 
@@ -197,7 +195,6 @@ namespace
             transport_.wdata = data;
             transport_.wstrb = 0xFu;
             transport_.wvalid = 1;
-            co_await wait_verify(port_.clock);
             co_await port_.stimulate();
             transport_.wvalid = 0;
 
@@ -208,7 +205,6 @@ namespace
             }
             transport_.awaddr = ip_addr(offset);
             transport_.awvalid = 1;
-            co_await wait_verify(port_.clock);
             co_await port_.stimulate();
             transport_.awvalid = 0;
 

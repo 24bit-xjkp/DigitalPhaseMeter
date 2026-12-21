@@ -132,16 +132,16 @@ export namespace dsp_counter_test
     [[nodiscard]] task<void> cross_boundary(port_t& port, std::uint64_t settle, std::uint64_t clear_edges)
     {
         /// 目标计数值：65540 = 0x1_0004，跨过 16 位边界并让高段稳定进位。
-        constexpr std::uint64_t target_count{65540zu};
+        constexpr static std::uint64_t target_count{65540zu};
         /// 第一段显式跨过 8 位边界的计数。
-        constexpr std::uint64_t first_block{256zu};
+        constexpr static std::uint64_t first_block{256zu};
 
         port.io_enable = 0;
         co_await generate_reset(port.io_clear, port.clock, 3 + clear_edges + settle);
 
         // 先显式跨过 8 位边界：0xFF → 0x100，验证低段进位到第二段
         port.io_enable = 1;
-        for(std::uint64_t i{0}; i < first_block; ++i) { co_await wait_verify(port.clock); }
+        co_await wait_verify(port.clock, first_block);
         port.io_enable = 0;
         co_await verify_at(
             port.clock,
@@ -153,7 +153,7 @@ export namespace dsp_counter_test
 
         // 再连续计数到 0x1_0004，跨过 16 位边界并让高段（bit16 起）稳定进位
         port.io_enable = 1;
-        for(std::uint64_t i{0}; i < target_count - first_block; ++i) { co_await wait_verify(port.clock); }
+        co_await wait_verify(port.clock, target_count - first_block);
         port.io_enable = 0;
         co_await verify_at(
             port.clock,
@@ -166,7 +166,7 @@ export namespace dsp_counter_test
 
         // 继续累加 4 拍，输出仍是完整 32 位计数
         port.io_enable = 1;
-        for(auto i{0zu}; i < 4zu; ++i) { co_await wait_verify(port.clock); }
+        co_await wait_verify(port.clock, 4zu);
         port.io_enable = 0;
         co_await verify_at(port.clock, [&] { CHECK_EQ(port.value_of(), target_count + 4zu); }, settle_edges(settle));
 
@@ -193,7 +193,7 @@ export namespace dsp_counter_test
 
         port.io_enable = 1;
         // 16 个使能拍：0 → 16，最后一拍产生 block0→block1 进位
-        for(std::uint64_t i{0}; i < 16; ++i) { co_await wait_verify(port.clock); }
+        co_await wait_verify(port.clock, 16zu);
 
         // 进位还在流水线里时撤销使能，等它传播到高段后输出应是 16 而不是 0
         port.io_enable = 0;

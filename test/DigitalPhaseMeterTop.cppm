@@ -22,9 +22,6 @@ module;
 //
 // doctest 断言宏在这里展开（模块内部使用），因此公共模块的消费者仍需 import
 // verilator_utils.full 以获得 doctest 实体。
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
 #include <doctest_macros.hpp>
 export module DigitalPhaseMeterTopCommon;
 import verilator_utils.full;
